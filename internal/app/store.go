@@ -19,7 +19,7 @@ import (
 	"uni-agent-search/internal/credential"
 )
 
-const Version = "0.3.3"
+const Version = "0.4.0"
 
 type Provider struct {
 	ID         string `json:"id"`
@@ -59,6 +59,7 @@ type App struct {
 	cacheMu     sync.Mutex
 	cacheEpoch  uint64
 	cache       map[string]cacheEntry
+	routeCache  map[string]routeCacheEntry
 	searchSlots chan struct{}
 	client      *httpClient
 	logger      *slog.Logger
@@ -154,7 +155,7 @@ func New(dir string) (*App, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	a := &App{DataDir: dir, db: db, cipher: keyCipher, adminToken: creds.Admin, clientToken: creds.Client, keyPool: keyPool{flight: map[int64]int{}, turns: map[int64]float64{}}, cache: map[string]cacheEntry{}, searchSlots: make(chan struct{}, 16), client: newHTTPClient(), logger: slog.Default(), instanceID: token()}
+	a := &App{DataDir: dir, db: db, cipher: keyCipher, adminToken: creds.Admin, clientToken: creds.Client, keyPool: keyPool{flight: map[int64]int{}, turns: map[int64]float64{}}, cache: map[string]cacheEntry{}, routeCache: map[string]routeCacheEntry{}, searchSlots: make(chan struct{}, 16), client: newHTTPClient(), logger: slog.Default(), instanceID: token()}
 	_, err = db.Exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,base_url TEXT NOT NULL,enabled INTEGER NOT NULL,timeout_seconds INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY AUTOINCREMENT,provider_id TEXT NOT NULL,label TEXT NOT NULL,secret TEXT NOT NULL,masked TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,weight INTEGER NOT NULL DEFAULT 1,max_concurrent INTEGER NOT NULL DEFAULT 2,cooldown_until INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',uses INTEGER NOT NULL DEFAULT 0,successes INTEGER NOT NULL DEFAULT 0);
@@ -233,6 +234,10 @@ CREATE INDEX IF NOT EXISTS requests_created ON requests(created_at);
 		{ID: "xai", Name: "Grok / xAI 官方", Kind: "xai", BaseURL: "https://api.x.ai/v1", Timeout: 60, Model: "grok-4.7", SearchMode: "web"},
 		{ID: "grok-compatible", Name: "Grok / 兼容中转", Kind: "grok-compatible", BaseURL: "https://api.x.ai/v1", Timeout: 60, Model: "grok-4.7"},
 		{ID: "searxng", Name: "SearXNG", Kind: "searxng", BaseURL: "http://localhost:8888", Timeout: 15},
+		// The decision model routes a question to a path; it is never a search
+		// source. It ships disabled: without a key and an explicit enable the
+		// service keeps using every enabled provider, exactly as before.
+		{ID: "router", Name: "决策模型 / Drex", Kind: "decision", BaseURL: "https://console.nace.ai", Timeout: 8, Model: "drex-latest"},
 	}
 	for _, p := range defaults {
 		if _, err = db.Exec(`INSERT OR IGNORE INTO providers(id,name,kind,base_url,enabled,timeout_seconds,model,search_mode) VALUES(?,?,?,?,?,?,?,?)`, p.ID, p.Name, p.Kind, p.BaseURL, p.Enabled, p.Timeout, p.Model, p.SearchMode); err != nil {
@@ -252,7 +257,7 @@ func (a *App) Close() error {
 func (a *App) encrypt(s string) (string, error) { return a.cipher.Encrypt(s) }
 func (a *App) decrypt(s string) (string, error) { return a.cipher.Decrypt(s) }
 func (a *App) providers() ([]Provider, error) {
-	rows, err := a.db.Query(`SELECT id,name,kind,base_url,enabled,timeout_seconds,model,search_mode FROM providers ORDER BY CASE WHEN kind='xai' THEN 0 WHEN kind='grok-compatible' THEN 1 ELSE 2 END,id`)
+	rows, err := a.db.Query(`SELECT id,name,kind,base_url,enabled,timeout_seconds,model,search_mode FROM providers ORDER BY CASE WHEN kind='xai' THEN 0 WHEN kind='grok-compatible' THEN 1 WHEN kind='decision' THEN 3 ELSE 2 END,id`)
 	if err != nil {
 		return nil, a.storageError("providers_query", err)
 	}
@@ -429,6 +434,9 @@ func (a *App) invalidate() {
 	a.cacheMu.Lock()
 	a.cacheEpoch++
 	a.cache = map[string]cacheEntry{}
+	// A cached decision was made against the previous configuration, so it must
+	// not survive the invalidation that follows every provider or key change.
+	a.routeCache = map[string]routeCacheEntry{}
 	a.cacheMu.Unlock()
 }
 func safeError(status int) string {

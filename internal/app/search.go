@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -64,6 +63,7 @@ type Hit struct {
 type SearchInput struct {
 	Query          string   `json:"query"`
 	Providers      []string `json:"providers,omitempty"`
+	Route          string   `json:"route,omitempty"`
 	MaxResults     int      `json:"max_results"`
 	IncludeDomains []string `json:"include_domains,omitempty"`
 	ExcludeDomains []string `json:"exclude_domains,omitempty"`
@@ -86,6 +86,7 @@ type SearchOutput struct {
 	CacheHit     bool      `json:"cache_hit"`
 	Elapsed      int64     `json:"elapsed_ms"`
 	ScoreVersion string    `json:"score_version"`
+	Routing      Routing   `json:"routing"`
 }
 type cacheEntry struct {
 	value   SearchOutput
@@ -590,17 +591,8 @@ func (a *App) search(ctx context.Context, in SearchInput) (SearchOutput, error) 
 	in.Query = strings.TrimSpace(in.Query)
 	// Count characters, not bytes: a byte limit rejects Chinese queries at a
 	// third of the stated length and disagrees with every provider-side limit.
-	if in.Query == "" || utf8.RuneCountInString(in.Query) > 2000 {
-		return SearchOutput{}, errors.New("query must contain 1–2000 characters")
-	}
-	if in.MaxResults == 0 {
-		in.MaxResults = 8
-	}
-	if in.MaxResults < 1 || in.MaxResults > 20 {
-		return SearchOutput{}, errors.New("max_results must be 1–20")
-	}
-	if len(in.IncludeDomains) > 20 || len(in.ExcludeDomains) > 20 {
-		return SearchOutput{}, errors.New("at most 20 domains per filter")
+	if err := validateRouteInput(&in); err != nil {
+		return SearchOutput{}, err
 	}
 	// Snapshot providers and epoch under the same lock as invalidation. Never
 	// hold it over network calls; an old snapshot may only use its old epoch.
@@ -611,27 +603,57 @@ func (a *App) search(ctx context.Context, in SearchInput) (SearchOutput, error) 
 	if err != nil {
 		return SearchOutput{}, err
 	}
-	requested := map[string]bool{}
-	for _, id := range in.Providers {
-		requested[id] = true
-	}
-	selected := []Provider{}
+	// The decision model is a router, never a search source: it must not appear
+	// in the fan-out, in provider validation or in the result fusion.
+	searchable := make([]Provider, 0, len(providers))
 	for _, p := range providers {
-		if p.Enabled && (len(in.Providers) == 0 || requested[p.ID]) {
-			selected = append(selected, p)
-			delete(requested, p.ID)
+		if p.Kind != "decision" {
+			searchable = append(searchable, p)
 		}
 	}
-	if len(requested) > 0 {
-		return SearchOutput{}, errors.New("requested provider is unknown or disabled")
+	var routing Routing
+	var selected []Provider
+	if len(in.Providers) > 0 {
+		// An explicit list is the caller's decision. It is obeyed without asking
+		// the model, so a deterministic request stays deterministic.
+		selected, err = resolveExplicit(searchable, in.Providers)
+		if err != nil {
+			return SearchOutput{}, err
+		}
+		// Report the count actually in force, so routing.max_results always
+		// describes the request that ran.
+		effective := in.MaxResults
+		if effective == 0 {
+			effective = 8
+		}
+		routing = Routing{Source: "explicit", Providers: providerIDs(selected), MaxResults: effective}
+	} else {
+		routing, selected, err = a.planRoute(ctx, in, providers)
+		if err != nil {
+			return SearchOutput{}, err
+		}
 	}
 	if len(selected) == 0 {
 		return SearchOutput{}, errors.New("no enabled providers")
 	}
+	if in.MaxResults == 0 {
+		in.MaxResults = routing.MaxResults
+		if in.MaxResults == 0 {
+			in.MaxResults = 8
+		}
+	}
+	if in.MaxResults < 1 || in.MaxResults > 20 {
+		return SearchOutput{}, errors.New("max_results must be 1–20")
+	}
 	cacheInput := in
 	cacheInput.NoCache = false
-	b, _ := json.Marshal(cacheInput)
-	cacheKey := string(b)
+	// The resolved provider set is part of the cache identity: two requests with
+	// the same query but different routes must not share a cached result.
+	cacheKeyBytes, _ := json.Marshal(struct {
+		In        SearchInput
+		Providers []string
+	}{cacheInput, providerIDs(selected)})
+	cacheKey := string(cacheKeyBytes)
 	if !in.NoCache {
 		a.cacheMu.Lock()
 		entry, ok := a.cache[cacheKey]
@@ -640,16 +662,17 @@ func (a *App) search(ctx context.Context, in SearchInput) (SearchOutput, error) 
 		if ok && time.Now().Before(entry.expires) {
 			out := entry.value
 			out.CacheHit = true
+			out.Routing = routing
 			out.Elapsed = time.Since(start).Milliseconds()
 			if o, ok := ctx.Value(observationKey{}).(*observation); ok {
 				o.cacheHit = true
 			}
-			a.operationRecord(ctx, "search", in.Query, true, int(out.Elapsed), len(out.Results), out.Attempts)
+			a.operationRecord(ctx, "search", in.Query, true, int(out.Elapsed), len(out.Results), searchDetails(out.Attempts, routing))
 			return out, nil
 		}
 	}
 	rows := map[string][]Hit{}
-	out := SearchOutput{Query: in.Query, Attempts: []Attempt{}, Warnings: []string{}, ScoreVersion: "grouped-rank-v1"}
+	out := SearchOutput{Query: in.Query, Attempts: []Attempt{}, Warnings: []string{}, ScoreVersion: "grouped-rank-v1", Routing: routing}
 	var mu sync.Mutex
 	var storageErr error
 	var wg sync.WaitGroup
@@ -695,9 +718,20 @@ func (a *App) search(ctx context.Context, in SearchInput) (SearchOutput, error) 
 		}
 		a.cacheMu.Unlock()
 	}
-	a.operationRecord(ctx, "search", in.Query, len(out.Results) > 0, int(out.Elapsed), len(out.Results), out.Attempts)
+	a.operationRecord(ctx, "search", in.Query, len(out.Results) > 0, int(out.Elapsed), len(out.Results), searchDetails(out.Attempts, out.Routing))
 	return out, nil
 }
+
+// searchDetails keeps the stored log informative without widening what it
+// holds: provider attempts as before, plus the routing decision, so an operator
+// can tell a narrow automatic route from a fallback without replaying it.
+func searchDetails(attempts []Attempt, routing Routing) any {
+	return struct {
+		Attempts []Attempt `json:"attempts"`
+		Routing  Routing   `json:"routing"`
+	}{attempts, routing}
+}
+
 func (a *App) testProvider(ctx context.Context, id string) ([]Attempt, error) {
 	ps, err := a.providers()
 	if err != nil {
@@ -705,6 +739,17 @@ func (a *App) testProvider(ctx context.Context, id string) ([]Attempt, error) {
 	}
 	for _, p := range ps {
 		if p.ID == id {
+			// The decision provider answers questions instead of searching, so
+			// the admin test has to exercise its own path. Upstream failures are
+			// returned as attempts, like every other provider test: the panel
+			// needs to show which code came back instead of a bare error.
+			if p.Kind == "decision" {
+				attempts, err := a.decisionSelfTest(ctx, p)
+				if err != nil && !errors.Is(err, errStorage) {
+					return attempts, nil
+				}
+				return attempts, err
+			}
 			_, attempts, err := a.providerSearch(ctx, p, "Go programming language documentation", 3)
 			return attempts, err
 		}

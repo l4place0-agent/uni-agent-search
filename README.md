@@ -2,7 +2,7 @@
 
 面向 Agent 的自托管搜索服务。Go 服务端包含 Web 控制台；客户端是可随 Skill 分发的 sh/pwsh 脚本。
 
-v0.3.3 提供 Bing RSS / DuckDuckGo 免 Key 搜索，Tavily、Brave、Exa、知乎搜索、豆包搜索 API，Grok / xAI 官方 Responses 联网搜索、Grok 兼容中转 Chat Completions，以及自建 SearXNG JSON 搜索。多服务商并行检索，URL 去重并保留排名来源；Bing/DDG 按相关组降低重复加分。API Key 池使用加权轮询，支持并发上限、429 冷却、401/403 停用及单请求最多 3 个 Key 尝试。服务商网络错误和 5xx 不轮番重试全部 Key。
+v0.4.0 提供 Bing RSS / DuckDuckGo 免 Key 搜索，Tavily、Brave、Exa、知乎搜索、豆包搜索 API，Grok / xAI 官方 Responses 联网搜索、Grok 兼容中转 Chat Completions，以及自建 SearXNG JSON 搜索。多服务商并行检索，URL 去重并保留排名来源；Bing/DDG 按相关组降低重复加分。API Key 池使用加权轮询，支持并发上限、429 冷却、401/403 停用及单请求最多 3 个 Key 尝试。服务商网络错误和 5xx 不轮番重试全部 Key。可选接入外部**决策模型**（Nace Drex）把 Agent 的问题自动路由到最合适的检索路径，未配置时行为与之前完全一致。
 
 ## 本地运行
 
@@ -18,6 +18,17 @@ docker compose up -d --build
 ```
 
 Compose 默认监听 `127.0.0.1:8098`。WSLC 远程部署方式见 [deploy/README.md](deploy/README.md)。
+
+## 控制台
+
+打开实例根路径即控制台（admin token 登录），侧边栏四个入口：
+
+- **仪表盘**：运行状态、四项指标、路由状态、渠道健康、快速检索（搜索 / 只看路由 / 读取网页）与最近请求。
+- **渠道**：统一服务商配置页，展开后分四类子入口——决策模型、LLM 引擎（Tavily / Exa）、公域搜索能力（Bing / Brave / DuckDuckGo / SearXNG）、私域搜索能力（Grok / X、豆包、知乎）。每类下按服务商展开配置接口、模型与独立 Key 池。
+- **服务监控**：请求日志（可过滤）、请求链路（逐次服务商尝试、耗时条与路由决策）、运行状态（存活与就绪探测、进程计数）。
+- **配置**：外观（跟随系统 / 浅色 / 深色）、缓存清空、Agent 接入片段、会话与安全说明。
+
+前端是零构建的原生 ES + CSS，`go:embed` 直接分发；图标是内联 SVG（含 hover 形变），不引用任何 CDN，也不使用内联脚本或内联样式——服务端的 CSP（`script-src 'self'`、`style-src 'self'`）始终生效。
 
 ## 客户端
 
@@ -38,19 +49,20 @@ pwsh -NoProfile -File skills/uni-agent-search/scripts/uas.ps1 search 'Go gracefu
 
 sh 客户端依赖 curl、jq。将整个 `skills/uni-agent-search` 目录复制到 Agent 的 Skill 目录即可，CLI 使用手册在 [SKILL.md](skills/uni-agent-search/SKILL.md)。
 
-改名后的上游为 https://github.com/l4place0/uni-agent-search 。现有 `SAS_*` 环境变量、`sas-server` 构建产物名及 `sas-data` 数据卷保留兼容，不需要重置令牌或数据库。已有部署请先阅读 [改名迁移说明](docs/rename-migration.md)，不要直接在新目录运行 Compose 创建空数据卷。架构审计见 [architecture-audit.md](docs/architecture-audit.md)。
+改名后的上游为 https://github.com/l4place0-agent/uni-agent-search 。现有 `SAS_*` 环境变量、`sas-server` 构建产物名及 `sas-data` 数据卷保留兼容，不需要重置令牌或数据库。已有部署请先阅读 [改名迁移说明](docs/rename-migration.md)，不要直接在新目录运行 Compose 创建空数据卷。架构审计见 [architecture-audit.md](docs/architecture-audit.md)。
 
 ## API
 
 | 接口 | 鉴权 | 用途 |
 | --- | --- | --- |
 | `GET /healthz` | 无 | 健康检查 |
-| `GET /v1/capabilities` | Client/Admin Bearer token | 能力与服务商状态 |
+| `GET /v1/capabilities` | Client/Admin Bearer token | 能力、服务商与路由状态 |
 | `POST /v1/search` | Client/Admin Bearer token | 搜索与融合 |
+| `POST /v1/route` | Client/Admin Bearer token | 只返回路由决策，不执行检索 |
 | `POST /v1/fetch` | Client/Admin Bearer token | 读取公开 HTML / 文本 |
 | `/api/admin/*` | Admin Bearer token | 面板管理接口 |
 
-搜索输入示例：`{"query":"Go HTTP server","max_results":8,"providers":["tavily"],"include_domains":["go.dev"],"no_cache":false}`。不传 providers 时使用所有启用的服务商。没有结果时返回 HTTP 502 和完整尝试记录；部分成功返回结果及 warnings。查询最长 2000 个字符（按字符计，不按字节）；某个服务商因此需要缩短查询时（如 Brave 的 400 字符上限），该次 attempt 会带 `degraded` 说明，面板同时提示，不静默改动检索条件。
+搜索输入示例：`{"query":"Go HTTP server","max_results":8,"providers":["tavily"],"include_domains":["go.dev"],"no_cache":false}`。不传 providers 时使用所有启用的服务商；配置并启用了决策模型后，改为由它选择一条候选路径（见下文「决策模型与自动路由」）。`route` 可取 `auto`（默认）或 `all`，与 `providers` 互斥。没有结果时返回 HTTP 502 和完整尝试记录；部分成功返回结果及 warnings。查询最长 2000 个字符（按字符计，不按字节）；某个服务商因此需要缩短查询时（如 Brave 的 400 字符上限），该次 attempt 会带 `degraded` 说明，面板同时提示，不静默改动检索条件。
 
 读取输入示例：`{"url":"https://go.dev/doc/","focus":"modules","offset":0,"limit":16000}`。正文按字符窗口返回，可用 next_offset 继续读取；每次会重新抓取，页面可能变化。读取请求阻止本地、私网、保留地址和重定向绕过。
 
@@ -66,6 +78,7 @@ sh 客户端依赖 curl、jq。将整个 `skills/uni-agent-search` 目录复制�
 ## MVP 边界
 
 - 融合分仅用于排序，未经过真实相关性数据集校准。结果是搜索摘录，不能直接视为事实验证。
+- 决策模型（可选）只做路径分类：它的概率没有在本服务的检索数据上校准，路由表也没有用相关性数据集评估过；`0.40` 置信度门槛是保守起点。它不判断内容真假，也不改变 `basis=model_citation` 的未核验语义。未配置时服务行为与之前一致。
 - 免 Key 引擎可能限流或返回挑战页；可在面板配置 API 服务商。没有附带用户的搜索服务商 Key。
 - 暂不支持 PDF、登录态网页、浏览器渲染、定时研究或服务端 Agent 自主研究循环。
 - Key 调度状态保存在 SQLite；执行中的并发和轮询游标为单实例内存状态。部署为一个服务实例；共享账户额度、每分钟配额和计费额度不在 MVP 调度范围。
@@ -97,3 +110,16 @@ sh 客户端依赖 curl、jq。将整个 `skills/uni-agent-search` 目录复制�
 - 知乎直答（生成式回答）暂未接入：它带生成不是纯检索，单独评估。
 
 接口依据：[知乎开放平台文档](https://developer.zhihu.com/docs)、[豆包搜索 Custom 版 API](https://docs.volcengine.com/docs/zh/networked-search/networked-search.md)。
+
+## 决策模型与自动路由
+
+可选接入外部决策模型 [Nace Drex](https://console.nace.ai/docs/drex)，把「这个问题该走哪条检索路径」交给它判断。它只做分类，不检索、不再写检索词。
+
+- **配置**：管理面板里的「决策模型 / Drex」默认停用。填写根地址（默认 `https://console.nace.ai`）、`nace_sk_` 开头的 Key 和模型名（`drex-latest` 或固定版本如 `drex-max-v1.1`），启用后生效；可用面板的「测试」按一次真实分类验证凭据。
+- **行为**：未指定 `providers` 的搜索会先问它选一条候选路径，然后只调用该路径上的服务商。指定 `providers` 或传 `route: "all"` 时不咨询模型。
+- **候选路径**：`web_general`、`api_search`、`cn_ecosystem`、`social_realtime`、`research_deep`、`keyless_only`，由服务端按当前可用服务商动态生成；模型只能在候选标签里选，标签到服务商的映射在代码里（`internal/app/router.go`）。
+- **降级**：模型未配置、超时、返回非法响应、返回未知标签或置信度低于 0.40 时，一律退回「全部启用的服务商」（含没配 Key 或 Key 冷却中的，它们照常出现在 `attempts`），在响应 `routing` 里标注 `degraded` 与原因；搜索本身不会因此失败。
+- **可解释**：`/v1/search` 的每个响应都带 `routing`（来源、路由、服务商、置信度、概率、耗时、降级原因）；`POST /v1/route` 只返回决策与候选集，不消耗检索额度（仍会消耗决策额度）。
+- **成本**：按输入 token 计费，一次路由几百 token；相同问题 5 分钟内复用决策，配置变更会立即失效。决策调用有 10 秒硬上限，不会占用检索的搜索预算。
+
+接口形态、模型名、价格与 token 量都按官方文档实现和估算，**尚未用真实账号调用验证过**；测试全部基于离线假上游。设计取舍、降级矩阵、错误码映射与未验证边界见 [决策模型与自动路由](docs/routing.md)。

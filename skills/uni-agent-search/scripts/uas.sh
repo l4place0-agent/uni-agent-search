@@ -4,7 +4,9 @@ usage() {
   cat <<'EOF'
 Usage: uas.sh health|capabilities
        uas.sh search QUERY [--max-results 8] [--providers tavily,brave]
-             [--include-domains go.dev] [--exclude-domains example.com] [--no-cache]
+             [--include-domains go.dev] [--exclude-domains example.com]
+             [--no-cache] [--route auto|all]
+       uas.sh route QUERY [--max-results 8] [--providers tavily,brave]
        uas.sh fetch URL [--focus WORDS] [--offset 0] [--limit 16000]
 Environment: SAS_URL, SAS_TOKEN_FILE or SAS_TOKEN. Requires curl and jq.
 EOF
@@ -27,22 +29,23 @@ payload=''; method=GET; path=''
 case "$op" in
   health) [ "$#" -eq 0 ] || die 'health takes no arguments'; path=/healthz;;
   capabilities) [ "$#" -eq 0 ] || die 'capabilities takes no arguments'; path=/v1/capabilities;;
-  search|fetch)
+  search|route|fetch)
     [ "$#" -gt 0 ] || die 'A query or URL is required'
     query=$1; shift
-    max=8; providers=''; include=''; exclude=''; no_cache=false; focus=''; offset=0; limit=16000
+    max=8; providers=''; include=''; exclude=''; no_cache=false; route=''; focus=''; offset=0; limit=16000
     while [ "$#" -gt 0 ]; do
       option=$1; shift
       case "$option" in
         --no-cache) [ "$op" = search ] || die '--no-cache is search-only'; no_cache=true;;
-        --max-results|--providers|--include-domains|--exclude-domains|--focus|--offset|--limit)
+        --max-results|--providers|--include-domains|--exclude-domains|--route|--focus|--offset|--limit)
           [ "$#" -gt 0 ] || die "Missing value for $option"
           value=$1; shift
           case "$option" in
-            --max-results) [ "$op" = search ] || die 'search-only option'; max=$value;;
-            --providers) [ "$op" = search ] || die 'search-only option'; providers=$value;;
-            --include-domains) [ "$op" = search ] || die 'search-only option'; include=$value;;
-            --exclude-domains) [ "$op" = search ] || die 'search-only option'; exclude=$value;;
+            --max-results) [ "$op" = search ] || [ "$op" = route ] || die 'search-only option'; max=$value;;
+            --providers) [ "$op" = search ] || [ "$op" = route ] || die 'search-only option'; providers=$value;;
+            --include-domains) [ "$op" = search ] || [ "$op" = route ] || die 'search-only option'; include=$value;;
+            --exclude-domains) [ "$op" = search ] || [ "$op" = route ] || die 'search-only option'; exclude=$value;;
+            --route) [ "$op" = search ] || [ "$op" = route ] || die 'search-only option'; route=$value;;
             --focus) [ "$op" = fetch ] || die 'fetch-only option'; focus=$value;;
             --offset) [ "$op" = fetch ] || die 'fetch-only option'; offset=$value;;
             --limit) [ "$op" = fetch ] || die 'fetch-only option'; limit=$value;;
@@ -51,8 +54,10 @@ case "$op" in
       esac
     done
     for value in "$max" "$offset" "$limit"; do case "$value" in ''|*[!0-9]*) die 'Numeric options require nonnegative integers';; esac; done
-    if [ "$op" = search ]; then
-      payload=$(jq -cn --arg q "$query" --argjson n "$max" --arg p "$providers" --arg i "$include" --arg x "$exclude" --argjson nc "$no_cache" '{query:$q,max_results:$n,providers:($p|split(",")|map(select(length>0))),include_domains:($i|split(",")|map(select(length>0))),exclude_domains:($x|split(",")|map(select(length>0))),no_cache:$nc}')
+    case "$route" in ''|auto|all) ;; *) die 'route must be auto or all';; esac
+    if [ -n "$route" ] && [ -n "$providers" ]; then die 'providers and route cannot be combined'; fi
+    if [ "$op" != fetch ]; then
+      payload=$(jq -cn --arg q "$query" --argjson n "$max" --arg p "$providers" --arg i "$include" --arg x "$exclude" --argjson nc "$no_cache" --arg r "$route" '{query:$q,max_results:$n,route:$r,providers:($p|split(",")|map(select(length>0))),include_domains:($i|split(",")|map(select(length>0))),exclude_domains:($x|split(",")|map(select(length>0))),no_cache:$nc}')
     else
       payload=$(jq -cn --arg u "$query" --arg f "$focus" --argjson o "$offset" --argjson l "$limit" '{url:$u,focus:$f,offset:$o,limit:$l}')
     fi

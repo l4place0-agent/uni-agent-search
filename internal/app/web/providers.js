@@ -1,6 +1,41 @@
 "use strict";
-const expandedProviders = new Set(["xai"]);
+
+/* 渠道：四类服务商统一配置，每类下是各自的子入口。
+   Group order follows the console information architecture:
+   决策模型 → LLM 引擎 → 公域搜索能力 → 私域搜索能力. */
+
+const CHANNEL_GROUPS = [
+  {
+    key: "decision",
+    title: "决策模型",
+    caption: "决定一次搜索走哪条路径，不参与检索",
+    kinds: ["decision"],
+  },
+  {
+    key: "llm",
+    title: "LLM 引擎",
+    caption: "面向 LLM 的检索引擎，返回可直接引用的摘要",
+    kinds: ["tavily", "exa"],
+  },
+  {
+    key: "public",
+    title: "公域搜索能力",
+    caption: "公开网页索引与聚合搜索",
+    kinds: ["bing", "duckduckgo", "brave", "searxng"],
+  },
+  {
+    key: "private",
+    title: "私域搜索能力",
+    caption: "X / 豆包 / 知乎 等账户态与垂直来源",
+    kinds: ["xai", "grok-compatible", "zhihu", "doubao"],
+  },
+];
+
 const providerNotes = {
+  decision: {
+    caption: "决策模型 · 自动路由（不是搜索来源）",
+    hint: "填入 Nace Drex 的根地址（默认 https://console.nace.ai），Key 为 nace_sk_ 开头的 API Key，模型填 drex-latest 或固定版本号。启用后，未指定 providers 的搜索会先问它选一条路径；它只从当前可用的候选路径里挑标签，不决定服务商 ID，失败时自动退回全部启用服务商。",
+  },
   xai: {
     caption: "官方实时检索 · Responses API",
     hint: "使用 xAI 官方联网工具，支持网页搜索和 X 搜索。地址填到 /v1，模型按账户实际可用名称填写。",
@@ -9,21 +44,21 @@ const providerNotes = {
     caption: "兼容中转 · Chat Completions",
     hint: "调用支持 web_search 工具的 Grok 中转，仅开启网页搜索。地址填到 /v1 或完整 /chat/completions；未返回引用来源会报错。",
   },
-  searxng: {
-    caption: "自建聚合搜索 · 免 Key",
-    hint: "填入 SearXNG 实例地址，并在实例中启用 JSON 输出。容器内的 localhost 指当前搜索容器，请填写可达的实例地址。",
-  },
   tavily: {
     caption: "面向 Agent 的网页搜索",
     hint: "填写 Tavily REST API 根地址，在下方添加一个或多个 API Key。",
+  },
+  exa: {
+    caption: "语义搜索与来源发现",
+    hint: "填写 Exa API 根地址，在下方配置 Key 和轮询权重。",
   },
   brave: {
     caption: "独立搜索索引",
     hint: "填写 Brave Search API 根地址，所有 Key 只用于本服务商。",
   },
-  exa: {
-    caption: "语义搜索与来源发现",
-    hint: "填写 Exa API 根地址，在下方配置 Key 和轮询权重。",
+  searxng: {
+    caption: "自建聚合搜索 · 免 Key",
+    hint: "填入 SearXNG 实例地址，并在实例中启用 JSON 输出。容器内的 localhost 指当前搜索容器，请填写可达的实例地址。",
   },
   zhihu: {
     caption: "知乎站内搜索 · 每日额度",
@@ -42,18 +77,254 @@ const providerNotes = {
     hint: "公共 HTML 搜索入口可能限流；不需要配置 API Key。",
   },
 };
+
+const expandedProviders = new Set();
+
+function channelOf(kind) {
+  for (const group of CHANNEL_GROUPS) if (group.kinds.includes(kind)) return group.key;
+  return "public";
+}
+
+function providersOfGroup(key) {
+  return state.providers.filter((p) => channelOf(p.kind) === key);
+}
+
+function keysOfProvider(id) {
+  return state.keys.filter((k) => k.provider_id === id);
+}
+
+function readyKeys(provider) {
+  const pool = keysOfProvider(provider.id);
+  const now = Date.now() / 1000;
+  const ready = pool.filter((k) => k.enabled && k.cooldown_until <= now).length;
+  return { pool, ready };
+}
+
+function keyedKind(kind) {
+  return !["bing", "duckduckgo", "searxng"].includes(kind);
+}
+
+/* Counts in the sidebar tree and the dashboard health rows. */
+function channelSummary() {
+  return CHANNEL_GROUPS.map((group) => {
+    const items = providersOfGroup(group.key);
+    const enabled = items.filter((p) => p.enabled).length;
+    const notes = [];
+    for (const provider of items) {
+      if (!provider.enabled) continue;
+      if (keyedKind(provider.kind)) {
+        const { pool, ready } = readyKeys(provider);
+        notes.push(provider.id + " " + ready + "/" + pool.length + " Key");
+      }
+    }
+    return {
+      key: group.key,
+      title: group.title,
+      ids: items.map((p) => p.id),
+      total: items.length,
+      enabled,
+      note: notes.length ? notes.join(" · ") : enabled ? "免 Key 或无需 Key" : "未启用",
+    };
+  });
+}
+
+function renderChannelCounts() {
+  for (const group of CHANNEL_GROUPS) {
+    const el = document.getElementById("count-" + group.key);
+    if (!el) continue;
+    const items = providersOfGroup(group.key);
+    el.textContent = items.filter((p) => p.enabled).length + "/" + items.length;
+  }
+}
+
+/* --------------------------------------------------------------- rendering --- */
+
+function renderChannels() {
+  const container = $("#channel-groups");
+  if (!container) return;
+  container.replaceChildren(
+    ...CHANNEL_GROUPS.map((group) => {
+      const items = providersOfGroup(group.key);
+      const groupEl = node("section", "channel-group");
+      groupEl.setAttribute("id", "group-" + group.key);
+
+      const head = node("div", "channel-head");
+      const mark = node("span", "channel-mark", String(items.length));
+      const text = node("div");
+      text.append(node("h3", "", group.title), node("p", "", group.caption));
+      const spacer = node("span", "spacer");
+      const enabledCount = items.filter((p) => p.enabled).length;
+      head.append(mark, text, spacer, badge(enabledCount + " / " + items.length + " 已启用", enabledCount ? "ok" : "off"));
+      groupEl.append(head);
+
+      const body = node("div", "channel-body");
+      if (!items.length) {
+        body.append(node("p", "muted", "此类暂无服务商。"));
+      } else {
+        for (const provider of items) body.append(renderProvider(provider));
+      }
+      groupEl.append(body);
+      return groupEl;
+    }),
+  );
+}
+
+function renderProvider(provider) {
+  const meta = providerNotes[provider.kind] || { caption: provider.kind, hint: "" };
+  const keyed = keyedKind(provider.kind);
+  const { pool, ready } = readyKeys(provider);
+
+  const card = node("details", "provider-card");
+  card.dataset.providerId = provider.id;
+  card.open = expandedProviders.has(provider.id);
+  card.addEventListener("toggle", () => {
+    if (card.open) expandedProviders.add(provider.id);
+    else expandedProviders.delete(provider.id);
+  });
+
+  const summary = node("summary");
+  const initials = (provider.name || provider.id).trim().slice(0, 1);
+  const iconEl = node("span", "provider-icon", initials);
+  const text = node("div");
+  text.append(node("div", "provider-name", provider.name), node("div", "provider-sub", meta.caption));
+  const side = node("div", "provider-side");
+  side.append(
+    badge(provider.enabled ? "已启用" : "未启用", provider.enabled ? "ok" : "off"),
+    badge(keyed ? pool.length + " Key" : "免 Key", keyed ? (ready ? "info" : "warn") : "off"),
+  );
+  const chevron = node("span", "provider-chevron");
+  chevron.append(icon("chevron"));
+  side.append(chevron);
+  summary.append(iconEl, text, side);
+  card.append(summary);
+
+  const body = node("div", "provider-body");
+  body.append(node("p", "provider-hint", meta.hint));
+
+  const form = node("form", "provider-settings");
+  form.setAttribute("aria-label", provider.name + " 接口配置");
+  const fields = node("div", "provider-fields");
+  const endpoint = input("url", provider.base_url);
+  endpoint.required = true;
+  const timeout = numberField(provider.timeout_seconds, 2, 75);
+  const model = input("text", provider.model || "", "填写可用的模型名称");
+  model.maxLength = 200;
+  const needsModel = ["xai", "grok-compatible", "decision"].includes(provider.kind);
+  if (needsModel) {
+    model.required = true;
+    fields.append(field("接口地址", endpoint, "grow"), field("模型", model), field("超时（秒）", timeout));
+  } else {
+    fields.append(field("接口地址", endpoint, "grow"), field("超时（秒）", timeout));
+  }
+
+  const mode = node("select");
+  for (const [value, label] of [
+    ["web", "网页搜索"],
+    ["web_and_x", "网页 + X 搜索"],
+    ["x", "仅 X 搜索"],
+  ]) {
+    const option = node("option", "", label);
+    option.value = value;
+    mode.append(option);
+  }
+  mode.value = provider.search_mode || "web";
+  if (provider.kind === "xai") fields.append(field("搜索范围", mode));
+
+  const actions = node("div", "provider-actions");
+  const toggle = node("label", "switch");
+  const enabledInput = input("checkbox", "");
+  enabledInput.checked = provider.enabled;
+  toggle.append(enabledInput, node("span", "", "启用此服务商"));
+  const test = node("button", "secondary-button", "测试连接");
+  test.type = "button";
+  const save = node("button", "primary-button", "保存配置");
+  save.type = "submit";
+  actions.append(toggle, test, save);
+  const status = node("p", "form-message");
+  status.setAttribute("role", "status");
+  form.append(fields, actions, status);
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    save.disabled = true;
+    try {
+      await api("/api/admin/providers/" + provider.id, "PUT", {
+        name: provider.name,
+        base_url: endpoint.value.trim(),
+        enabled: enabledInput.checked,
+        timeout_seconds: Number(timeout.value),
+        model: model.value.trim(),
+        search_mode: provider.kind === "xai" ? mode.value : "",
+      });
+      await refresh();
+      notice(provider.name + " 配置已保存", "ok");
+    } catch (error) {
+      message(status, error.message, true);
+    } finally {
+      save.disabled = false;
+    }
+  });
+
+  test.addEventListener("click", async () => {
+    test.disabled = true;
+    message(status, "正在使用已保存的配置测试…");
+    try {
+      const out = await api("/api/admin/providers/" + provider.id + "/test", "POST", {});
+      const attempts = out.attempts || [];
+      message(
+        status,
+        attempts.map((a) => (a.ok ? "连接成功 · " + a.result_count + " 条来源" : a.error)).join("；"),
+        !attempts.some((a) => a.ok),
+      );
+      state.keys = await api("/api/admin/keys");
+      const list = card.querySelector("[data-key-list]");
+      if (list) renderKeyRows(list, provider);
+    } catch (error) {
+      message(status, error.message, true);
+    } finally {
+      test.disabled = false;
+    }
+  });
+
+  body.append(form);
+
+  if (keyed) {
+    const section = node("section", "key-section");
+    const keyHead = node("div", "key-head");
+    keyHead.append(node("h4", "", "API Key · " + pool.length), node("span", "muted", "加密保存 · 独立轮询"));
+    section.append(keyHead);
+    const list = node("div", "key-list");
+    list.dataset.keyList = provider.id;
+    renderKeyRows(list, provider);
+    section.append(list, addKeyForm(provider));
+    body.append(section);
+  } else {
+    body.append(node("div", "key-empty", "此服务商无需 API Key，保存接口地址后即可启用。"));
+  }
+
+  card.append(body);
+  return card;
+}
+
+function message(el, text, bad = false) {
+  el.textContent = text;
+  el.className = "form-message" + (bad ? " error" : "");
+}
+
 function field(text, control, cls = "") {
-  const label = node("label", cls, text);
-  label.append(control);
+  const label = node("label", ("field " + cls).trim());
+  label.append(node("span", "", text), control);
   return label;
 }
+
 function input(type, value, placeholder = "") {
   const el = node("input");
   el.type = type;
-  el.value = value ?? "";
+  el.value = value === undefined || value === null ? "" : String(value);
   el.placeholder = placeholder;
   return el;
 }
+
 function numberField(value, min, max) {
   const el = input("number", value);
   el.min = min;
@@ -61,240 +332,203 @@ function numberField(value, min, max) {
   el.required = true;
   return el;
 }
-function message(el, text, bad = false) {
-  el.textContent = text;
-  el.classList.toggle("error", bad);
+
+function keyStatus(key) {
+  const now = Date.now() / 1000;
+  if (!key.enabled) return badge("已停用", "off");
+  if (key.cooldown_until > now) return badge("冷却至 " + new Date(key.cooldown_until * 1000).toLocaleTimeString(), "warn");
+  return badge("可用", "ok");
 }
-function renderProviders() {
-  const summary = [],
-    cards = [];
-  for (const p of providers) {
-    const keyed = !["bing", "duckduckgo", "searxng"].includes(p.kind),
-      pool = keys.filter((k) => k.provider_id === p.id),
-      available = pool.filter(
-        (k) => k.enabled && k.cooldown_until <= Date.now() / 1000,
-      ),
-      meta = providerNotes[p.kind] || { caption: p.kind, hint: "" };
-    const row = node("div", "provider-row"),
-      text = node("div", "provider-text");
-    text.append(
-      node("div", "provider-name", p.name),
-      node(
-        "div",
-        "provider-detail",
-        keyed
-          ? available.length + " / " + pool.length + " 个 Key 就绪"
-          : "免 Key · 公共搜索",
-      ),
+
+/* -------------------------------------------------------------- key pool --- */
+
+function renderKeyRows(container, provider) {
+  const pool = keysOfProvider(provider.id);
+  if (!pool.length) {
+    container.replaceChildren(
+      node("div", "key-empty", "还没有 Key。在此处添加后，将只用于 " + provider.name + "。"),
     );
-    row.append(
-      node("div", "provider-icon", p.name[0]),
-      text,
-      badge(p.enabled ? "已启用" : "未启用", p.enabled ? "" : "off"),
-    );
-    summary.push(row);
-    const card = node("details", "provider-card");
-    card.dataset.providerId = p.id;
-    card.open = expandedProviders.has(p.id);
-    card.addEventListener("toggle", () => {
-      if (card.open) expandedProviders.add(p.id);
-      else expandedProviders.delete(p.id);
-    });
-    const heading = node("summary", "provider-card-top"),
-      name = node("div", "provider-heading-text"),
-      right = node("div", "provider-heading-right");
-    name.append(node("h3", "", p.name), node("p", "", meta.caption));
-    right.append(
-      badge(p.enabled ? "已启用" : "未启用", p.enabled ? "" : "off"),
-      node(
-        "span",
-        "provider-key-count",
-        keyed ? pool.length + " 个 Key" : "免 Key",
-      ),
-      node("span", "expand-icon", "⌄"),
-    );
-    heading.append(node("div", "provider-icon", p.name[0]), name, right);
-    card.append(heading);
-    const body = node("div", "provider-body");
-    body.append(node("p", "provider-hint", meta.hint));
-    const form = node("form", "provider-settings"),
-      fields = node("div", "provider-fields");
-    form.setAttribute("aria-label", p.name + " 接口配置");
-    const endpoint = input("url", p.base_url);
-    endpoint.required = true;
-    const timeout = numberField(p.timeout_seconds, 2, 75);
-    fields.append(
-      field("接口地址", endpoint, "endpoint-field"),
-      field("超时（秒）", timeout),
-    );
-    const model = input("text", p.model || "", "填写可用的模型名称");
-    model.maxLength = 200;
-    const mode = node("select");
-    for (const [value, label] of [
-      ["web", "网页搜索"],
-      ["web_and_x", "网页 + X 搜索"],
-      ["x", "仅 X 搜索"],
-    ]) {
-      const opt = node("option", "", label);
-      opt.value = value;
-      mode.append(opt);
-    }
-    mode.value = p.search_mode || "web";
-    if (["xai", "grok-compatible"].includes(p.kind)) {
-      model.required = true;
-      fields.append(field("模型", model, "model-field"));
-    }
-    if (p.kind === "xai") fields.append(field("搜索范围", mode));
-    const actions = node("div", "provider-actions"),
-      toggle = field("", input("checkbox", ""), "check");
-    const enabled = toggle.querySelector("input");
-    enabled.checked = p.enabled;
-    toggle.append(document.createTextNode("启用此服务商"));
-    const test = node("button", "secondary", "测试连接");
-    test.type = "button";
-    const save = node("button", "", "保存接口配置");
-    save.type = "submit";
-    actions.append(toggle, test, save);
-    const status = node("p", "form-message");
-    status.setAttribute("role", "status");
-    form.append(fields, actions, status);
-    body.append(form);
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      save.disabled = true;
-      try {
-        await api("/api/admin/providers/" + p.id, "PUT", {
-          name: p.name,
-          base_url: endpoint.value.trim(),
-          enabled: enabled.checked,
-          timeout_seconds: Number(timeout.value),
-          model: model.value.trim(),
-          search_mode: p.kind === "xai" ? mode.value : "",
-        });
-        await refresh();
-        notice(p.name + " 配置已保存");
-      } catch (e) {
-        message(status, e.message, true);
-      } finally {
-        save.disabled = false;
-      }
-    });
-    test.addEventListener("click", async () => {
-      test.disabled = true;
-      message(status, "正在使用已保存的配置测试…");
-      try {
-        const out = await api(
-          "/api/admin/providers/" + p.id + "/test",
-          "POST",
-          {},
-        );
-        message(
-          status,
-          out.attempts
-            .map((a) =>
-              a.ok ? "连接成功 · " + a.result_count + " 条来源" : a.error,
-            )
-            .join("；"),
-          !out.attempts.some((a) => a.ok),
-        );
-        const latest = await api("/api/admin/keys");
-        keys = latest;
-        updateKeyRows(card, p, pool);
-      } catch (e) {
-        message(status, e.message, true);
-      } finally {
-        test.disabled = false;
-      }
-    });
-    if (keyed) {
-      const keySection = node("section", "provider-keys"),
-        keyHeading = node("div", "key-section-heading");
-      keyHeading.append(
-        node("h4", "", "API Key · " + pool.length),
-        node("span", "muted", "加密保存 · 独立轮询"),
-      );
-      keySection.append(keyHeading);
-      const list = node("div", "provider-key-list");
-      list.dataset.keyList = p.id;
-      renderKeyRows(list, p, pool);
-      keySection.append(list, addKeyForm(p));
-      body.append(keySection);
-    } else {
-      body.append(
-        node(
-          "div",
-          "keyless-note",
-          "此服务商无需 API Key，保存接口地址后即可启用。",
-        ),
-      );
-    }
-    card.append(body);
-    cards.push(card);
+    return;
   }
-  $("#provider-summary").replaceChildren(...summary);
-  $("#provider-cards").replaceChildren(...cards);
+  container.replaceChildren(
+    ...pool.map((key) => {
+      const row = node("div", "key-row");
+      row.dataset.keyId = String(key.id);
+      const head = node("div", "key-row-head");
+      const identity = node("div", "key-id");
+      identity.append(node("strong", "", key.label), node("code", "", key.masked));
+      const meta = node("div", "key-meta");
+      meta.append(
+        keyStatus(key),
+        node("span", "", key.successes + "/" + key.uses + " 成功 · 权重 " + key.weight + " · 并发 " + key.in_flight + "/" + key.max_concurrent),
+      );
+      head.append(identity, meta);
+      row.append(head);
+      if (key.last_error) row.append(node("p", "key-error", key.last_error));
+
+      const actions = node("div", "key-actions");
+      const toggle = node("button", "ghost-button", key.enabled ? "停用" : "启用");
+      const test = node("button", "ghost-button", "测试此 Key");
+      const reset = node("button", "ghost-button", "重置并启用");
+      const remove = node("button", "ghost-button danger-text", "删除");
+      for (const button of [toggle, test, reset, remove]) button.type = "button";
+      const status = node("p", "form-message");
+      status.setAttribute("role", "status");
+
+      const saveKey = async (changes) => {
+        await api("/api/admin/keys/" + key.id, "PUT", {
+          enabled: key.enabled,
+          weight: key.weight,
+          max_concurrent: key.max_concurrent,
+          reset_cooldown: false,
+          ...changes,
+        });
+        state.keys = await api("/api/admin/keys");
+        renderKeyRows(container, provider);
+      };
+
+      toggle.addEventListener("click", async () => {
+        toggle.disabled = true;
+        try {
+          await saveKey({ enabled: !key.enabled });
+        } catch (error) {
+          message(status, error.message, true);
+          toggle.disabled = false;
+        }
+      });
+      reset.addEventListener("click", async () => {
+        reset.disabled = true;
+        try {
+          await saveKey({ enabled: true, reset_cooldown: true });
+        } catch (error) {
+          message(status, error.message, true);
+          reset.disabled = false;
+        }
+      });
+      test.addEventListener("click", async () => {
+        test.disabled = true;
+        message(status, "正在测试此 Key…");
+        try {
+          const out = await api("/api/admin/keys/" + key.id + "/test", "POST", {});
+          state.keys = await api("/api/admin/keys");
+          renderKeyRows(container, provider);
+          const fresh = container.querySelector('[data-key-id="' + key.id + '"] .form-message');
+          if (fresh) message(fresh, out.ok ? "连接成功 · " + out.result_count + " 条来源" : out.error, !out.ok);
+        } catch (error) {
+          message(status, error.message, true);
+        } finally {
+          test.disabled = false;
+        }
+      });
+      remove.addEventListener("click", async () => {
+        if (typeof confirm === "function" && !confirm("删除 " + provider.name + " 的 Key「" + key.label + "」？")) return;
+        remove.disabled = true;
+        try {
+          await api("/api/admin/keys/" + key.id, "DELETE");
+          await refresh();
+        } catch (error) {
+          message(status, error.message, true);
+          remove.disabled = false;
+        }
+      });
+      actions.append(toggle, test, reset, remove);
+      row.append(actions);
+
+      const details = node("details", "key-editor");
+      details.append(node("summary", "", "编辑标签、权重与并发"));
+      const editor = node("form");
+      const editorFields = node("div", "key-edit-fields");
+      const label = input("text", key.label);
+      label.required = true;
+      label.maxLength = 100;
+      const weight = numberField(key.weight, 1, 20);
+      const concurrency = numberField(key.max_concurrent, 1, 32);
+      const replacement = input("password", "", "留空保留原 Key");
+      replacement.autocomplete = "off";
+      editorFields.append(
+        field("标签", label),
+        field("权重", weight),
+        field("最大并发", concurrency),
+        field("替换 Key（可选）", replacement),
+      );
+      const saveButton = node("button", "secondary-button", "保存 Key 设置");
+      saveButton.type = "submit";
+      editor.append(editorFields, saveButton);
+      editor.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        saveButton.disabled = true;
+        try {
+          await saveKey({
+            label: label.value.trim(),
+            weight: Number(weight.value),
+            max_concurrent: Number(concurrency.value),
+            secret: replacement.value,
+          });
+        } catch (error) {
+          message(status, error.message, true);
+          saveButton.disabled = false;
+        }
+      });
+      details.append(editor);
+      row.append(details, status);
+      return row;
+    }),
+  );
 }
-function updateKeyRows(card, p) {
-  const list = card.querySelector("[data-key-list]");
-  if (list)
-    renderKeyRows(
-      list,
-      p,
-      keys.filter((k) => k.provider_id === p.id),
-    );
-}
-function addKeyForm(p) {
-  const form = node("form", "provider-add-key");
-  form.setAttribute("aria-label", p.name + " 添加 Key");
-  const top = node("div", "add-key-heading");
-  top.append(node("h4", "", "添加 Key"));
+
+function addKeyForm(provider) {
+  const form = node("form", "add-key");
+  form.setAttribute("aria-label", provider.name + " 添加 Key");
+  const head = node("div", "add-key-head");
   const mode = node("select");
-  for (const [v, t] of [
+  for (const [value, label] of [
     ["single", "单个添加"],
     ["batch", "批量添加"],
   ]) {
-    const o = node("option", "", t);
-    o.value = v;
-    mode.append(o);
+    const option = node("option", "", label);
+    option.value = value;
+    mode.append(option);
   }
   mode.setAttribute("aria-label", "添加方式");
-  top.append(mode);
-  form.append(top);
-  const secret = input("password", "", "粘贴 " + p.name + " API Key");
+  head.append(node("h4", "", "添加 Key"), mode);
+  form.append(head);
+
+  const secret = input("password", "", "粘贴 " + provider.name + " API Key");
   secret.autocomplete = "off";
   const single = field("API Key", secret);
   const batch = node("textarea", "masked-secrets");
-  batch.rows = 4;
+  batch.rows = 3;
   batch.placeholder = "每行一个 API Key，最多 100 个";
   batch.autocomplete = "off";
   batch.setAttribute("aria-label", "批量 API Keys");
   const batchField = field("API Keys（每行一个）", batch);
   batchField.hidden = true;
-  const show = field("", input("checkbox", ""), "check");
-  show.append(document.createTextNode("显示输入的 Key"));
-  const showInput = show.querySelector("input");
+
+  const show = node("label", "switch");
+  const showInput = input("checkbox", "");
+  show.append(showInput, node("span", "", "显示输入"));
   showInput.addEventListener("change", () => {
     secret.type = showInput.checked ? "text" : "password";
     batch.classList.toggle("masked-secrets", !showInput.checked);
   });
+
   const label = input("text", "", "例如：主账户（可选）");
   label.maxLength = 95;
-  const weight = numberField(1, 1, 20),
-    concurrency = numberField(2, 1, 32);
-  const options = node("div", "add-key-options");
-  options.append(
-    field("标签 / 批量标签前缀", label, "grow"),
-    field("权重", weight),
-    field("最大并发", concurrency),
-  );
-  const footer = node("div", "add-key-footer"),
-    submit = node("button", "", "添加 Key");
+  const weight = numberField(1, 1, 20);
+  const concurrency = numberField(2, 1, 32);
+  const fields = node("div", "add-key-fields");
+  fields.append(field("标签 / 前缀", label), field("权重", weight), field("最大并发", concurrency));
+
+  const foot = node("div", "add-key-foot");
+  const submit = node("button", "secondary-button", "添加 Key");
   submit.type = "submit";
   const count = node("span", "muted", "");
-  footer.append(show, count, submit);
+  foot.append(show, count, submit);
+
   const status = node("p", "form-message");
   status.setAttribute("role", "status");
-  form.append(single, batchField, options, footer, status);
+  form.append(single, batchField, fields, foot, status);
+
   const lines = () => [
     ...new Set(
       batch.value
@@ -303,7 +537,7 @@ function addKeyForm(p) {
         .filter(Boolean),
     ),
   ];
-  const update = () => {
+  const sync = () => {
     const bulk = mode.value === "batch";
     single.hidden = bulk;
     batchField.hidden = !bulk;
@@ -312,11 +546,12 @@ function addKeyForm(p) {
     submit.textContent = bulk ? "批量添加" : "添加 Key";
     count.textContent = bulk ? lines().length + " 个不重复 Key" : "";
   };
-  mode.addEventListener("change", update);
-  batch.addEventListener("input", update);
-  update();
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  mode.addEventListener("change", sync);
+  batch.addEventListener("input", sync);
+  sync();
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
     const values = mode.value === "batch" ? lines() : [secret.value.trim()];
     if (values.length < 1 || values.length > 100) {
       message(status, "每次请添加 1–100 个 Key", true);
@@ -324,199 +559,28 @@ function addKeyForm(p) {
     }
     submit.disabled = true;
     try {
-      const out = await api("/api/admin/providers/" + p.id + "/keys", "POST", {
-        keys: values.map((value, i) => ({
+      const out = await api("/api/admin/providers/" + provider.id + "/keys", "POST", {
+        keys: values.map((value, index) => ({
           secret: value,
           label: label.value.trim()
             ? values.length > 1
-              ? label.value.trim() + " " + (i + 1)
+              ? label.value.trim() + " " + (index + 1)
               : label.value.trim()
-            : "Key " +
-              (keys.filter((k) => k.provider_id === p.id).length + i + 1),
+            : "Key " + (keysOfProvider(provider.id).length + index + 1),
           weight: Number(weight.value),
           max_concurrent: Number(concurrency.value),
         })),
       });
       secret.value = "";
       batch.value = "";
-      expandedProviders.add(p.id);
+      expandedProviders.add(provider.id);
       await refresh();
-      notice(
-        p.name +
-          "：已添加 " +
-          out.added +
-          " 个 Key" +
-          (p.enabled ? "" : "，请启用此服务商"),
-      );
-    } catch (e) {
-      message(status, e.message, true);
+      notice(provider.name + "：已添加 " + out.added + " 个 Key" + (provider.enabled ? "" : "，请启用此服务商"), "ok");
+    } catch (error) {
+      message(status, error.message, true);
     } finally {
       submit.disabled = false;
     }
   });
   return form;
-}
-function renderKeyRows(list, p, pool) {
-  if (!pool.length) {
-    list.replaceChildren(
-      node(
-        "div",
-        "key-empty",
-        "还没有 Key。在此处添加后，将只用于 " + p.name + "。",
-      ),
-    );
-    return;
-  }
-  list.replaceChildren(
-    ...pool.map((k) => {
-      const row = node("div", "key-entry"),
-        head = node("div", "key-entry-head"),
-        identity = node("div", "key-identity");
-      identity.append(node("strong", "", k.label), node("code", "", k.masked));
-      const state = node("div", "key-state");
-      state.append(
-        keyStatus(k),
-        node(
-          "span",
-          "muted",
-          k.successes +
-            "/" +
-            k.uses +
-            " 次成功 · 权重 " +
-            k.weight +
-            " · 并发 " +
-            k.in_flight +
-            "/" +
-            k.max_concurrent,
-        ),
-      );
-      head.append(identity, state);
-      row.dataset.keyId = String(k.id);
-      row.append(head);
-      if (k.last_error) row.append(node("p", "key-last-error", k.last_error));
-      const actions = node("div", "key-entry-actions"),
-        toggle = node("button", "secondary", k.enabled ? "停用" : "启用"),
-        test = node("button", "secondary", "测试此 Key"),
-        reset = node("button", "secondary", "重置并启用"),
-        del = node("button", "danger", "删除");
-      for (const b of [toggle, test, reset, del]) b.type = "button";
-      const status = node("p", "form-message");
-      status.setAttribute("role", "status");
-      const saveKey = async (changes) => {
-        await api("/api/admin/keys/" + k.id, "PUT", {
-          enabled: k.enabled,
-          weight: k.weight,
-          max_concurrent: k.max_concurrent,
-          reset_cooldown: false,
-          ...changes,
-        });
-        keys = await api("/api/admin/keys");
-        renderKeyRows(
-          list,
-          p,
-          keys.filter((x) => x.provider_id === p.id),
-        );
-      };
-      toggle.addEventListener("click", async () => {
-        toggle.disabled = true;
-        try {
-          await saveKey({ enabled: !k.enabled });
-        } catch (e) {
-          message(status, e.message, true);
-          toggle.disabled = false;
-        }
-      });
-      reset.addEventListener("click", async () => {
-        reset.disabled = true;
-        try {
-          await saveKey({ enabled: true, reset_cooldown: true });
-        } catch (e) {
-          message(status, e.message, true);
-          reset.disabled = false;
-        }
-      });
-      test.addEventListener("click", async () => {
-        test.disabled = true;
-        message(status, "正在测试此 Key…");
-        try {
-          const out = await api(
-            "/api/admin/keys/" + k.id + "/test",
-            "POST",
-            {},
-          );
-          keys = await api("/api/admin/keys");
-          renderKeyRows(
-            list,
-            p,
-            keys.filter((x) => x.provider_id === p.id),
-          );
-          const fresh = list.querySelector(
-            '[data-key-id="' + k.id + '"] .form-message',
-          );
-          if (fresh)
-            message(
-              fresh,
-              out.ok ? "连接成功 · " + out.result_count + " 条来源" : out.error,
-              !out.ok,
-            );
-        } catch (e) {
-          message(status, e.message, true);
-        } finally {
-          test.disabled = false;
-        }
-      });
-      del.addEventListener("click", async () => {
-        if (!confirm("删除 " + p.name + " 的 Key「" + k.label + "」？")) return;
-        del.disabled = true;
-        try {
-          await api("/api/admin/keys/" + k.id, "DELETE");
-          await refresh();
-        } catch (e) {
-          message(status, e.message, true);
-          del.disabled = false;
-        }
-      });
-      actions.append(toggle, test, reset, del);
-      row.append(actions);
-      const details = node("details", "key-editor"),
-        summary = node("summary", "", "编辑标签、权重与并发");
-      details.append(summary);
-      const editor = node("form"),
-        fields = node("div", "key-edit-fields"),
-        label = input("text", k.label),
-        weight = numberField(k.weight, 1, 20),
-        concurrency = numberField(k.max_concurrent, 1, 32),
-        replacement = input("password", "", "留空保留原 Key");
-      label.required = true;
-      label.maxLength = 100;
-      replacement.autocomplete = "off";
-      fields.append(
-        field("标签", label, "grow"),
-        field("权重", weight),
-        field("最大并发", concurrency),
-        field("替换 Key（可选）", replacement, "replacement-field"),
-      );
-      const save = node("button", "", "保存 Key 设置");
-      save.type = "submit";
-      editor.append(fields, save);
-      editor.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        save.disabled = true;
-        try {
-          await saveKey({
-            label: label.value.trim(),
-            weight: Number(weight.value),
-            max_concurrent: Number(concurrency.value),
-            secret: replacement.value,
-          });
-        } catch (e) {
-          message(status, e.message, true);
-          save.disabled = false;
-        }
-      });
-      details.append(editor);
-      row.append(details, status);
-      return row;
-    }),
-  );
 }

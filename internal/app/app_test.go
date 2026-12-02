@@ -278,7 +278,9 @@ func TestParserDDGAndCredentialPermissions(t *testing.T) {
 		requirePrivateFile(t, filepath.Join(a.DataDir, name))
 	}
 	page := call(a, "GET", "/", "", "")
-	if page.Code != 200 || !bytes.Contains(page.Body.Bytes(), []byte("搜索工作台")) {
+	// The console shell is embedded and served; assert on the navigation the
+	// information architecture defines so a missing embed cannot pass silently.
+	if page.Code != 200 || !bytes.Contains(page.Body.Bytes(), []byte("仪表盘")) || !bytes.Contains(page.Body.Bytes(), []byte("/app.js")) {
 		t.Fatal("embedded UI missing")
 	}
 }

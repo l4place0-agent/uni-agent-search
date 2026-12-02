@@ -94,8 +94,41 @@ func (a *App) Handler() http.Handler {
 			fail(w, 500, "database unavailable")
 			return
 		}
-		respond(w, 200, map[string]any{"version": Version, "operations": []string{"search", "fetch"}, "providers": providers, "max_results": 20, "score_notice": "ranking scores do not verify facts"})
+		// The decision model is reported under routing, not as a search source.
+		searchable := make([]Provider, 0, len(providers))
+		for _, p := range providers {
+			if p.Kind != "decision" {
+				searchable = append(searchable, p)
+			}
+		}
+		respond(w, 200, map[string]any{"version": Version, "operations": []string{"search", "fetch", "route"}, "providers": searchable, "routing": a.routerStatus(providers), "max_results": 20, "score_notice": "ranking scores do not verify facts"})
 	}))
+	// POST /v1/route returns the routing decision without running a search, so a
+	// caller can inspect the path before paying for retrieval. It still runs under
+	// the same execution slot: each call can spend up to three decision-model
+	// requests, which is exactly what the concurrency limit exists to bound.
+	m.HandleFunc("POST /v1/route", a.auth(false, a.slot(func(w http.ResponseWriter, r *http.Request) {
+		var in SearchInput
+		if !decode(w, r, &in) {
+			return
+		}
+		if err := validateRouteInput(&in); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		out, e := a.explainRoute(ctx, in)
+		if e != nil {
+			if errors.Is(e, errStorage) {
+				fail(w, 503, errStorage.Error())
+			} else {
+				fail(w, 400, e.Error())
+			}
+			return
+		}
+		respond(w, 200, out)
+	})))
 	m.HandleFunc("POST /v1/search", a.auth(false, a.slot(func(w http.ResponseWriter, r *http.Request) {
 		var in SearchInput
 		if !decode(w, r, &in) {

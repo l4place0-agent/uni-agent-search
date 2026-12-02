@@ -9,6 +9,7 @@
 | ProviderAdapter | `search.go:requestProvider` 与 `extended.go` | 负责协议、响应解析和类型化 upstreamError；不直接更新 Key |
 | 失败策略 | `provider_outcome.go` | 搜索与手动测试共用状态/冷却/重试分类；只有搜索决定轮换，手动测试只请求指定 Key 一次 |
 | SearchService | `search.go:search/providerSearch` | provider 快照与缓存 epoch 同代；并行请求后融合；`basis=model_citation` 不表示已核验正文 |
+| Router / 决策模型 | `router.go`：候选路径、可用性交集、Drex 调用与校验、降级、决策缓存、`/v1/route` | 只做路径分类：模型选服务端给的标签，不改写 query、不引入未启用的服务商；异常一律降级为全部可用并标注原因。`kind=decision` 不参与检索扇出 |
 | PageFetcher / 出站策略 | `http.go:fetchHandler` 与 `net.go` | upstream 信任管理员配置；public fetch 禁用代理、整组 DNS 校验、固定 IP 连接、每次 redirect 重验证 |
 | HTTP / 观测 | `http.go`、`observe.go` | 鉴权、JSON/执行槽、状态映射、入口记录、请求 ID、脱敏诊断 |
 | 凭据格式 | `internal/credential` | server 和 diagnose 共用 AES-GCM 格式；不负责 I/O，不记录 material |

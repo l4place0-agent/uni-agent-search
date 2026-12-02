@@ -52,6 +52,12 @@ func TestSkillClientsAgainstMockHTTP(t *testing.T) {
 				{name: "capabilities", args: []string{"capabilities"}, path: "/v1/capabilities", status: 200},
 				{name: "search-unicode-json", args: []string{"search", `中文 "quotes" and \\ paths`, "--max-results", "4", "--providers", "tavily,brave", "--include-domains", "go.dev", "--exclude-domains", "example.com", "--no-cache"}, path: "/v1/search", status: 200, body: map[string]any{"query": `中文 "quotes" and \\ paths`, "max_results": float64(4), "no_cache": true}},
 				{name: "fetch-pagination", args: []string{"fetch", "https://example.com/a", "--focus", "Unicode 关键词", "--offset", "100", "--limit", "500"}, path: "/v1/fetch", status: 200, body: map[string]any{"url": "https://example.com/a", "focus": "Unicode 关键词", "offset": float64(100), "limit": float64(500)}},
+				// The explain endpoint answers without searching, and --route must
+				// travel as a real field rather than being silently dropped.
+				{name: "route-explain", args: []string{"route", "Go HTTP server"}, path: "/v1/route", status: 200, body: map[string]any{"query": "Go HTTP server"}},
+				{name: "search-route-all", args: []string{"search", "Go HTTP server", "--route", "all"}, path: "/v1/search", status: 200, body: map[string]any{"route": "all"}},
+				{name: "route-and-providers", args: []string{"search", "q", "--providers", "tavily", "--route", "all"}, exit: 2},
+				{name: "bad-route-value", args: []string{"search", "q", "--route", "fast"}, exit: 2},
 				{name: "upstream-error", args: []string{"search", "unavailable"}, path: "/v1/search", status: 502, exit: 1},
 				{name: "bad-numeric", args: []string{"search", "test", "--max-results", "banana"}, exit: 2},
 				{name: "wrong-option", args: []string{"fetch", "https://example.com", "--no-cache"}, exit: 2},

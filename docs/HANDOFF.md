@@ -2,17 +2,18 @@
 
 ## 给接手会话的任务
 
-用户希望在新会话中继续修复本次架构审计的问题。初始交接记录上下文与实施计划。**当前 A1–A5 已修复并验证；A6 已实现并通过离线 mock/DPAPI 验证（真实 WSLC 未验证）；A7 本轮网络边界回归已补齐；A8 本轮渐进整理已完成（非全量架构重写）**。请先复核当前工作区，再按各批进度从剩余项开始，分批提交，不要同时进行大范围架构重写或线上迁移。
+用户希望在新会话中继续修复本次架构审计的问题。初始交接记录上下文与实施计划。**当前 A1–A5 已修复并验证；A6 已实现并通过离线 mock/DPAPI 验证（真实 WSLC 未验证）；A7 本轮网络边界回归已补齐；A8 本轮渐进整理已完成（非全量架构重写）；v0.4.0 新增「决策模型 / 自动路由」，默认停用且未做真实 Drex 调用**。请先复核当前工作区，再按各批进度从剩余项开始，分批提交，不要同时进行大范围架构重写或线上迁移。
 
 ### 当前剩余事项与验收边界
 
 - 代码提交：A5 `9c3314e`，A6 `0f6e393`，A7 `7b89e41`，A8 `87e546a`，前端纯格式化 `da39317`；错误传播/文档收尾 `0dd5e8e`，mock exit code 隔离 `02b1c1c`。均已推送 `origin/main`。
-- [GitHub CI run 39958270219](https://github.com/l4place0/uni-agent-search/actions/runs/39958270219) 全部通过，包含 Go/race、vet、真实 sh/pwsh CLI 对 mock HTTP、Node DOM 合约、pwsh 编排 mock、递归 PowerShell parser。Windows 5.1 mock 和 DPAPI roundtrip 亦在本机通过。
+- [GitHub CI run 39958270219](https://github.com/l4place0-agent/uni-agent-search/actions/runs/39958270219) 全部通过，包含 Go/race、vet、真实 sh/pwsh CLI 对 mock HTTP、Node DOM 合约、pwsh 编排 mock、递归 PowerShell parser。Windows 5.1 mock 和 DPAPI roundtrip 亦在本机通过。
 - app statements 覆盖率 80.9%，credential 89.5%；diagnose 仍无命令级测试，不能声称实际诊断流程已验证。
 - 没有连接真实 WSLC，没有部署、停止服务或迁移线上数据。需要隔离会话验证 WSLC preview 对 mount、stop-timeout、image ID、inspect 格式的兼容，以及真实卷备份/恢复。
 - A6 update/recreate 现在保留实际配置和容器名，不再接受 Bind/Proxy/DoH 覆盖；ensure 不再因健康失败自动重建。恢复计划使用 Windows 当前用户 DPAPI，不能换机器/用户解密；恢复会丢弃升级后的写入。
 - A5 新增 `/readyz`；Key 状态写失败 fail closed，排除故障后需重启。`/healthz` 仍为 liveness。
 - A8 明确保留的耦合及后续方向见 [代码边界](code-boundaries.md)；完整浏览器 E2E、Windows 信号行为、外网渗透与出站防火墙仍未验证。
+- v0.4.0 决策模型（`kind=decision`，Nace Drex `POST /v1/systemone`）已实现并离线验证：候选路径由服务端按当前可用服务商生成，模型只能在候选标签里选，异常/未知标签/低置信一律降级为全部可用服务商并在 `routing` 标注原因。**没有真实 Drex Key，未做过一次真实调用**；概率未在本服务检索数据上校准，路由表未做相关性评估。真实接入前需一次隔离验证：模型可用性、延迟分布与 `confidence` 表现。另注意 `requests.details` 现在存 `{attempts, routing}`（原先直接存 attempts 数组），直接查 SQLite 的脚本需要相应调整。
 - 消融进度：首轮[定向实验](audit/ablation.md)补齐 readiness 隔离回归；后续[A1–A8 全清单 × 全测试链实验](audit/ablation-full.md)执行 30 个版本（28 个有害 + 2 个等价负对照）。主轮检出 27/28；唯一存活的 DoH 上限变异已通过合法 JSON 大小边界回归补齐并完成单项全链复核。两个负对照均通过。生产实现没有被关闭；没有在新测试 revision 重跑全部 30 项。
 - `2b27afa` 增加 DoH 边界用例并稳定时间敏感测试（绝对 Retry-After、独立的 500 冷却时间窗口、CLI 测试进程 60 秒预算）。`scripts/ablate_full.py` 支持检查点续跑、机制 witness 归因；非目标测试失败不能算防线被检出。
 - 下文 P1/P2 计划保留为历史验收清单，不表示仍需从 A1 重做。最新状态和回归链接以审计报告“修复进度”为准。
@@ -26,10 +27,11 @@
 
 ## 仓库与已完成事项
 
-- 上游已改名：https://github.com/l4place0/uni-agent-search
+- 上游已改名：https://github.com/l4place0-agent/uni-agent-search
+- 所有者已迁移到 `l4place0-agent`（原 `l4place0`）：本地 `origin` 已指向新 URL，旧的 `l4place0/uni-agent-search` 地址靠 GitHub 重定向可用，但仓库内文档、CI 链接和 remote 一律使用新地址。本地目录名 `l4place0@github.com/uni-agent-search` 未改，不影响构建。
 - 分支：`main`。
 - 改名与审计提交：`bc4bc19358cec2cc3ef8a0b608414e2212b39ef3`（简称 `bc4bc19`），已推送。
-- 该提交的 GitHub CI 全部通过：run `39946359645`，https://github.com/l4place0/uni-agent-search/actions/runs/39946359645 。
+- 该提交的 GitHub CI 全部通过：run `39946359645`，https://github.com/l4place0-agent/uni-agent-search/actions/runs/39946359645 。
 - 写本交接前工作区干净，与 origin/main 一致。新会话应重新检查，不能假定用户未做其他修改。
 - 已更新 Go module、界面、User-Agent、镜像/容器默认名称、仓库 skill 与本机已安装 skill。
 - Skill 名称：`uni-agent-search`，脚本 `scripts/uas.sh` / `scripts/uas.ps1`。
@@ -55,7 +57,7 @@ Rename-Item -LiteralPath .\super-agent-search -NewName uni-agent-search
 - 线上容器、数据卷、计划任务尚未改动。本交接不授权自动部署、停止服务或迁移数据。
 - `SAS_*` 环境变量继续使用；没有实现 `UAS_*` 别名。
 - `sas-data` 数据卷、`sas-server` 构建产物名、`sas-image-*.tar`、`sas-admin` 会话键等刻意保留兼容；不要机械替换所有 sas 字符串。
-- API、端口、数据库/凭据文件格式未因改名变化。版本为 `0.3.3`（权限收紧失败时给出属主/期望 uid 与 `chown` 修复命令；`0.3.2` 为 Windows 私有文件权限收窄、Brave 长查询按 rune 截断、查询上限改按字符计；`0.3.1` 为 Brave `Accept` 头修复，`0.3.0` 起接入知乎 / 豆包搜索）。
+- API、端口、数据库/凭据文件格式未因改名变化。版本为 `0.4.0`（新增可选决策模型自动路由，见 [决策模型与自动路由](routing.md)；`0.3.3` 权限收紧失败时给出属主/期望 uid 与 `chown` 修复命令；`0.3.2` 为 Windows 私有文件权限收窄、Brave 长查询按 rune 截断、查询上限改按字符计；`0.3.1` 为 Brave `Accept` 头修复，`0.3.0` 起接入知乎 / 豆包搜索）。
 - 不读取/打印私有 token、provider secret、master.key；不要提交 `*.local*`、数据库、凭据、`dist/` 历史产物或本机连接信息。
 - 用 httptest、临时数据库、假 Key 测试；默认不访问真实供应商、不产生付费调用。
 - upstream transport 允许管理员指定内网 SearXNG；public fetch 才执行公网 SSRF 边界。不要把前者误判为客户端漏洞或为了测试关闭后者防护。

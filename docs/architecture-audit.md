@@ -129,7 +129,7 @@ rm internal/app/audit_repro_test.go
 
 ### 第一批：A1/A2 已修复并验证
 
-修复提交：[63132e9 — Fix key cooldown monotonicity and revision-scoped leases](https://github.com/l4place0/uni-agent-search/commit/63132e9)。
+修复提交：[63132e9 — Fix key cooldown monotonicity and revision-scoped leases](https://github.com/l4place0-agent/uni-agent-search/commit/63132e9)。
 
 - 冷却取最大值；并发成功不清除有效冷却，诊断保留至冷却结束后的成功或显式 reset。
 - Key 增加持久 revision；替换 secret、reset、启用状态切换提升 revision。仅编辑标签/权重/并发上限不提升。
@@ -141,21 +141,21 @@ rm internal/app/audit_repro_test.go
 
 ### 第二批：A3 已修复并验证
 
-修复提交：[8a03f24 — Fence search cache with configuration epochs](https://github.com/l4place0/uni-agent-search/commit/8a03f24)。provider 快照和 epoch 在同一 cacheMu 临界区读取；缓存命中与回填均验证 epoch，网络请求不持锁。所有现有配置 mutation 的 invalidate 都会提升 epoch。
+修复提交：[8a03f24 — Fence search cache with configuration epochs](https://github.com/l4place0-agent/uni-agent-search/commit/8a03f24)。provider 快照和 epoch 在同一 cacheMu 临界区读取；缓存命中与回填均验证 epoch，网络请求不持锁。所有现有配置 mutation 的 invalidate 都会提升 epoch。
 
 回归：[清缓存/改 endpoint/禁用 provider 与在途请求的 API 级交错测试](../internal/app/cache_epoch_test.go)，使用 channel barrier，无 sleep/外网。WSL 全套 race、vet、build、sh 语法和 diff 检查通过。新增测试回放到 `63132e9` 时 clear/endpoint/disable 三项全部按预期失败，确认回归测试能识别基线缺陷。
 
 ### 第三批：A4 已修复并验证
 
-修复提交：[edc4ef0 — Wait for graceful shutdown and join cancelled handlers](https://github.com/l4place0/uni-agent-search/commit/edc4ef0)。main 同步等待 Shutdown；10 秒排空超时后取消 BaseContext、关闭连接，再等待最多 5 秒 handler 收尾。request gate 阻止关闭阶段晚进入的 handler 访问 App；正常/取消完成后才关闭闲置 HTTP transport 和数据库。若 5 秒内仍不能收尾，以非零状态强制退出，刻意不与未结束 handler 并发关闭数据库。
+修复提交：[edc4ef0 — Wait for graceful shutdown and join cancelled handlers](https://github.com/l4place0-agent/uni-agent-search/commit/edc4ef0)。main 同步等待 Shutdown；10 秒排空超时后取消 BaseContext、关闭连接，再等待最多 5 秒 handler 收尾。request gate 阻止关闭阶段晚进入的 handler 访问 App；正常/取消完成后才关闭闲置 HTTP transport 和数据库。若 5 秒内仍不能收尾，以非零状态强制退出，刻意不与未结束 handler 并发关闭数据库。
 
 回归：[Linux 真实进程 SIGTERM 测试](../cmd/server/main_linux_test.go)覆盖无请求退出、正常排空、10 秒超时取消并退出、监听失败，并验证请求尾部日志已持久化。测试构建 race-enabled server；正常排空用例回放到 `8a03f24` 按预期失败（尾部日志缺失）。WSL Ubuntu 全套 race、vet、build、sh 语法和 diff 检查通过。进程信号测试仅 Linux；未验证 Windows 信号行为，未做线上演练。下面继续记录 P2 实施情况。
 
-三批修复已推送 `origin/main`；[GitHub CI run 39949541164](https://github.com/l4place0/uni-agent-search/actions/runs/39949541164) 全部通过（含 race、vet、sh 与 PowerShell parser 检查）。未部署、未迁移线上数据。
+三批修复已推送 `origin/main`；[GitHub CI run 39949541164](https://github.com/l4place0-agent/uni-agent-search/actions/runs/39949541164) 全部通过（含 race、vet、sh 与 PowerShell parser 检查）。未部署、未迁移线上数据。
 
 ### 第四批：A5 已修复并验证
 
-提交：[9c3314e](https://github.com/l4place0/uni-agent-search/commit/9c3314e)；后续 typed storage error 传播补丁见 Git 历史。
+提交：[9c3314e](https://github.com/l4place0-agent/uni-agent-search/commit/9c3314e)；后续 typed storage error 传播补丁见 Git 历史。
 
 `/healthz` 保留 liveness，新增 `/readyz` 检查数据库表可读和 Key 状态持久化故障；返回实例 ID。Key release 写失败后 fail closed，需排除故障并重启；审计日志写失败采用脱敏错误日志，不伪造记录。overview/logs 不再忽略读取错误。搜索和 fetch 的 HTTP 入口统一观测，包含鉴权失败、并发拒绝、缓存命中、非 2xx/不支持类型/空正文等失败；保留 2000 条窗口统计，另提供 `traffic_since_start` 内存计数。日志含生成的 request ID、状态和耗时，不含请求头/原始 URL/驱动错误/上游正文；panic 仅记录函数帧位置，不记录 panic 值与参数。
 
@@ -163,7 +163,7 @@ rm internal/app/audit_repro_test.go
 
 ### 第五批：A6 已实现并通过离线验证，真实 WSLC 未验证
 
-提交：[0f6e393](https://github.com/l4place0/uni-agent-search/commit/0f6e393)；后续 native stderr 脱敏加固见 Git 历史。
+提交：[0f6e393](https://github.com/l4place0-agent/uni-agent-search/commit/0f6e393)；后续 native stderr 脱敏加固见 Git 历史。
 
 update/recreate/ensure 共用 inspect 驱动的 plan：实际 volume/bind 挂载、发布地址、允许的环境（Proxy/DoH）、资源和重启策略保留；不支持的配置停机前拒绝。使用原挂载的完整备份，不再固定 `sas-data`。DPAPI 恢复计划与固定 image ID 支持多阶段失败恢复；恢复先清除目标残留再还原快照。健康验收比较容器内和宿主入口的 readyz 实例 ID/版本；ensure 健康失败不再自动重建。保留旧容器名，不混入自动改名。新增显式 restore 脚本，禁止外来容器身份被删除。
 
@@ -171,7 +171,7 @@ update/recreate/ensure 共用 inspect 驱动的 plan：实际 volume/bind 挂载
 
 ### 第六批：A7 已补齐本轮边界回归并验证
 
-提交：[7b89e41](https://github.com/l4place0/uni-agent-search/commit/7b89e41)。
+提交：[7b89e41](https://github.com/l4place0-agent/uni-agent-search/commit/7b89e41)。
 
 引入每 client 的 resolver/dialer 与 DoH doer 注入点，不使用可变全局 hook；生产仍是 resolve → 整组验证 → 固定 IP 连接。新增保守拒绝的 IPv6/转换/文档/特殊用途网段（含 NAT64-local、discard、site-local、Teredo/ORCHID、6to4 等）；不宣称该手写策略是完整或永久有效的 IANA 注册表。
 
@@ -179,7 +179,7 @@ update/recreate/ensure 共用 inspect 驱动的 plan：实际 volume/bind 挂载
 
 ### 第七批：A8 本轮渐进整理已完成并验证
 
-提交：[87e546a](https://github.com/l4place0/uni-agent-search/commit/87e546a)；前端独立格式化：[da39317](https://github.com/l4place0/uni-agent-search/commit/da39317)，Acorn 解析 AST（忽略位置/raw）与格式化前一致。
+提交：[87e546a](https://github.com/l4place0-agent/uni-agent-search/commit/87e546a)；前端独立格式化：[da39317](https://github.com/l4place0-agent/uni-agent-search/commit/da39317)，Acorn 解析 AST（忽略位置/raw）与格式化前一致。
 
 先统一 `provider_outcome.go` 的状态/冷却/轮换策略，消除搜索与指定 Key 测试重复分类；KeyPool 的锁/占用/游标/故障状态与 Repository SQL 分离。新增 `internal/credential`，server/diagnose 共用 AES-GCM 格式，旧密文兼容测试通过。不引入跨进程架构或形式化全量接口。
 
@@ -189,7 +189,7 @@ update/recreate/ensure 共用 inspect 驱动的 plan：实际 volume/bind 挂载
 
 最终 WSL 全套 `go test -race -count=1 -cover ./...`、vet、server/diagnose build、sh 语法、Node DOM 合约、Windows PowerShell 5.1 mock/parser/DPAPI 均通过。app statements 80.9%，credential 89.5%；diagnose 仍无命令级测试，不能把共用 crypto 的测试算作实际诊断调用验证。Key repository 读取/写入错误通过 typed error 传播为 503，不混作上游故障。未调用真实 provider，未部署。
 
-代码及收尾提交均已推送 `origin/main`。[CI run 39958270219](https://github.com/l4place0/uni-agent-search/actions/runs/39958270219) 全部通过，含 Linux/pwsh 的真实 CLI→mock HTTP 和 WSLC mock。首轮 run `39957987832` 的部署测试断言全部通过，但故意注入的 LASTEXITCODE=1 泄漏到 runner 导致步骤失败；`02b1c1c` 已隔离预期失败的退出状态，不改变部署运行逻辑。
+代码及收尾提交均已推送 `origin/main`。[CI run 39958270219](https://github.com/l4place0-agent/uni-agent-search/actions/runs/39958270219) 全部通过，含 Linux/pwsh 的真实 CLI→mock HTTP 和 WSLC mock。首轮 run `39957987832` 的部署测试断言全部通过，但故意注入的 LASTEXITCODE=1 泄漏到 runner 导致步骤失败；`02b1c1c` 已隔离预期失败的退出状态，不改变部署运行逻辑。
 
 ### 新增模块消融实验
 

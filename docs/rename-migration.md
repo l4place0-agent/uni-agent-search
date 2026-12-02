@@ -2,7 +2,7 @@
 
 ## 改名范围
 
-- GitHub 上游：`l4place0/uni-agent-search`，本地 origin 指向新 URL。
+- GitHub 上游：`l4place0-agent/uni-agent-search`，本地 origin 指向新 URL。
 - Go module：`uni-agent-search`；产品名称及 User-Agent：Uni Agent Search / UniAgentSearch。
 - Skill：`skills/uni-agent-search`，frontmatter `name: uni-agent-search`。
 - Skill CLI：`scripts/uas.sh` / `scripts/uas.ps1`。旧脚本路径不再提供，请更新调用方并重新加载 skill 列表。
@@ -24,7 +24,7 @@
 ## 本地仓库和客户端
 
 ```sh
-git remote set-url origin https://github.com/l4place0/uni-agent-search.git
+git remote set-url origin https://github.com/l4place0-agent/uni-agent-search.git
 ```
 
 仓库目录应为 `uni-agent-search`。如果 Windows 编辑器/终端占用旧目录导致无法移动，关闭相关进程，从父目录执行：
