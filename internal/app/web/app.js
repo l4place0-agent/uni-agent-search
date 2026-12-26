@@ -547,7 +547,12 @@ async function runRequest(event) {
     }
     const out = await api(path, "POST", body);
     renderRunResult(out);
-    await refresh();
+    try {
+      await refresh();
+    } catch (refreshError) {
+      // A failed dashboard refresh must never replace a successful response.
+      notice("请求已完成，仪表盘刷新失败。" + (refreshError?.message || ""), "bad");
+    }
   } catch (error) {
     if (error.data) renderRunResult(error.data);
     notice(error.message, "bad");

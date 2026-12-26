@@ -366,3 +366,38 @@ test('request trace renders attempts as text, with failures marked', () => {
   assert.match(text, /<b>boom<\/b>/);
   assert.match(allText(b.document.getElementById('trace-raw')), /"provider": "bing"/);
 });
+
+test('a failed background refresh preserves the successful result and raw response', async () => {
+  const b = browser();
+  const field = id => b.document.getElementById(id);
+  field('run-query').value = 'test search';
+  field('run-op').value = 'search';
+  field('run-domains').value = '';
+  b.run('state').token = 'test';
+  const result = { results: [{ title: 'First result', url: 'https://example.org/' }] };
+  b.context.fetch = async path => path === '/v1/search'
+    ? { status: 200, ok: true, json: async () => result }
+    : { status: 503, ok: false, json: async () => ({ error: 'overview unavailable' }) };
+  await b.run('runRequest()');
+  assert.match(allText(field('run-results')), /First result/);
+  assert.deepEqual(JSON.parse(field('run-raw').textContent), result);
+  assert.match(field('notice').textContent, /仪表盘刷新失败/);
+  assert.equal(field('run-submit').disabled, false);
+});
+
+test('a failed request still renders its own error without refreshing', async () => {
+  const b = browser();
+  const field = id => b.document.getElementById(id);
+  field('run-query').value = 'test search';
+  field('run-op').value = 'search';
+  field('run-domains').value = '';
+  const requests = [];
+  b.context.fetch = async path => {
+    requests.push(path);
+    return { status: 500, ok: false, json: async () => ({ error: 'query failed' }) };
+  };
+  await b.run('runRequest()');
+  assert.deepEqual(requests, ['/v1/search']);
+  assert.match(field('run-raw').textContent, /query failed/);
+  assert.match(field('notice').textContent, /query failed/);
+});
