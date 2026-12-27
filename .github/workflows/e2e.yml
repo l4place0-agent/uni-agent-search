@@ -1,0 +1,57 @@
+name: E2E
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: Go server, clients and Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: '1'
+      POWERSHELL_UPDATECHECK: 'Off'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Verify client tools
+        run: |
+          for tool in sh curl jq pwsh; do
+            command -v "$tool"
+          done
+      - name: Install pinned test dependencies
+        working-directory: e2e
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/playwright install --with-deps chromium --only-shell
+      - name: Build the server and run offline scenarios
+        run: npm --prefix e2e test
+      # Only collect the test summary and failed UI screenshots. Server data
+      # and credentials live in a separate temporary directory.
+      - name: Publish JUnit and failure screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            e2e/reports/junit.xml
+            e2e/test-results/**/*.png
+          if-no-files-found: warn
+          retention-days: 7

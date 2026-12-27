@@ -4,6 +4,17 @@
 
 v0.4.0 提供 Bing RSS / DuckDuckGo 免 Key 搜索，Tavily、Brave、Exa、知乎搜索、豆包搜索 API，Grok / xAI 官方 Responses 联网搜索、Grok 兼容中转 Chat Completions，以及自建 SearXNG JSON 搜索。多服务商并行检索，URL 去重并保留排名来源；Bing/DDG 按相关组降低重复加分。API Key 池使用加权轮询，支持并发上限、429 冷却、401/403 停用及单请求最多 3 个 Key 尝试。服务商网络错误和 5xx 不轮番重试全部 Key。可选接入外部**决策模型**（Nace Drex）把 Agent 的问题自动路由到最合适的检索路径，未配置时行为与之前完全一致。
 
+## 自动验证
+
+推送和拉取请求会并行触发两条 GitHub Actions 工作流。同一工作流在相同分支或拉取请求上的新运行会取消旧运行。两条工作流也支持手动运行。
+
+| 工作流 | 检查范围 | 结果 |
+| --- | --- | --- |
+| [CI](.github/workflows/ci.yml) | Linux Go 竞态检测、覆盖率、静态检查、DOM 合约、脚本与部署模拟，以及 Windows 完整 Go 测试和禁止跳过检查 | 作业摘要和 Go 覆盖率文件 |
+| [E2E](.github/workflows/e2e.yml) | 启动 Go 服务，使用隔离的 SQLite、模拟上游、sh、PowerShell 和 Chromium 检查完整请求链路 | JUnit 结果和失败时的页面截图 |
+
+两条工作流只需读取仓库，产物保留 7 天。无需真实服务商密钥。详见[本地复跑与验收范围](e2e/README.md)。
+
 ## 本地运行
 
 ```sh

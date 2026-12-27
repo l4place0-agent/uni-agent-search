@@ -2,20 +2,43 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.x'
           cache: true
       - name: Verify client test dependencies
         run: command -v curl && command -v jq && command -v pwsh
-      - run: go test -race ./...
+      - name: Go tests with race detection and coverage
+        run: |
+          go test -count=1 -race -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+          go mod verify
+          go tool cover -func="$RUNNER_TEMP/coverage.out" | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish Go coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coverage.out
+          if-no-files-found: error
+          retention-days: 7
       - name: Ablation attribution unit tests (no mutations)
         run: python3 -m unittest discover -s scripts -p 'test_ablate_full.py'
       - name: Offline web DOM contracts
@@ -42,8 +65,14 @@ jobs:
   # the platform-specific cases would prove nothing.
   windows:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.x'
