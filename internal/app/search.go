@@ -539,18 +539,26 @@ func fuse(rows map[string][]Hit, in SearchInput) []Hit {
 		}
 	}
 	result := []Hit{}
+	independent := make([]float64, 0, len(rows))
 	for _, h := range merged {
 		best := 0.0
-		sum := 0.0
+		independent = independent[:0]
 		group := []float64{}
 		for p, r := range h.Ranks {
 			v := 60 / float64(60+r)
 			if p == "bing" || p == "duckduckgo" {
 				group = append(group, v)
 			} else {
-				sum += v
+				independent = append(independent, v)
 			}
 			best = math.Max(best, v)
+		}
+		// Give equal rank multisets exactly the same floating-point sum,
+		// regardless of map iteration order or provider names.
+		sort.Float64s(independent)
+		sum := 0.0
+		for _, v := range independent {
+			sum += v
 		}
 		if len(group) > 0 {
 			sort.Sort(sort.Reverse(sort.Float64Slice(group)))
