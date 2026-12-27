@@ -319,7 +319,7 @@ const ROUTE_TEXT = {
 };
 
 function routeName(label) {
-  return (ROUTE_TEXT[label] || [label, ""])[0];
+  return (ROUTE_TEXT[label] || [label])[0];
 }
 
 function routeIntent(label, fallback) {
