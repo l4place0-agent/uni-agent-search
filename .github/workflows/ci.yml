@@ -2,6 +2,8 @@ name: CI
 on:
   push:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -12,6 +14,7 @@ concurrency:
 
 jobs:
   test:
+    name: Linux tests and coverage
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -27,11 +30,12 @@ jobs:
           cache: true
       - name: Verify client test dependencies
         run: command -v curl && command -v jq && command -v pwsh
+      - name: Run Python checks for coverage and ablation
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Go tests with race detection and coverage
         run: |
           go test -count=1 -race -coverprofile="$RUNNER_TEMP/coverage.out" ./...
           go mod verify
-          go tool cover -func="$RUNNER_TEMP/coverage.out" | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
       - name: Publish Go coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -39,8 +43,27 @@ jobs:
           path: ${{ runner.temp }}/coverage.out
           if-no-files-found: error
           retention-days: 7
-      - name: Ablation attribution unit tests (no mutations)
-        run: python3 -m unittest discover -s scripts -p 'test_ablate_full.py'
+      - name: Resolve the coverage reference
+        id: reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.ref == 'refs/heads/main' && github.event.before) || 'refs/heads/main' }}
+          path: .coverage-base
+          persist-credentials: false
+      - name: Reject a drop in Go statement coverage
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.reference.outputs.commit }}
+        run: |
+          echo "Coverage reference: $BASE_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          # The original main predates the midnight-safe quota tests. Its
+          # measured 1611/2074 is the permanent floor. Re-test any other base.
+          args=()
+          if [[ "$BASE_SHA" != 1b86156d45633dda27ab65ff3ff89161243ae35b ]]; then
+            (cd .coverage-base && go test -count=1 -race -coverprofile="$RUNNER_TEMP/base.out" ./...)
+            args=(--base "$RUNNER_TEMP/base.out")
+          fi
+          python3 scripts/coverage_gate.py "$RUNNER_TEMP/coverage.out" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Offline web DOM contracts
         run: node --test internal/app/web_test/web.test.mjs
       - run: go vet ./...
@@ -64,6 +87,7 @@ jobs:
   # Windows, and fails on any skipped test — a green job that quietly skipped
   # the platform-specific cases would prove nothing.
   windows:
+    name: Windows tests
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
