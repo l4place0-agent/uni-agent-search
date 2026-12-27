@@ -16,3 +16,9 @@ recovery-*.clixml
 __pycache__/
 docs/audit/*.json.partial
 worklog/
+
+# Offline end-to-end checks
+/e2e/node_modules/
+/e2e/bin/
+/e2e/reports/
+/e2e/test-results/

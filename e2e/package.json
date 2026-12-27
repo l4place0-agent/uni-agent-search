@@ -1,0 +1,11 @@
+{
+  "name": "uni-agent-search-e2e",
+  "private": true,
+  "scripts": {
+    "pretest": "go build -mod=readonly -o bin/uas-server ../cmd/server",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.0"
+  }
+}

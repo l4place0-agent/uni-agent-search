@@ -137,6 +137,24 @@ func TestZhihuProviderSearchQuotaAndAuth(t *testing.T) {
 	}
 }
 
+// The reset is a calendar boundary in UTC+8, even a second before midnight.
+// An in-flight request can span the boundary, so check both possible dates.
+func checkQuotaReset(t *testing.T, started, finished time.Time, got int64, monthly bool) {
+	t.Helper()
+	zone := time.FixedZone("UTC+8", 8*60*60)
+	reset := func(at time.Time) int64 {
+		y, m, d := at.In(zone).Date()
+		if monthly {
+			return time.Date(y, m+1, 1, 0, 0, 0, 0, zone).Unix()
+		}
+		return time.Date(y, m, d+1, 0, 0, 0, 0, zone).Unix()
+	}
+	first, last := reset(started), reset(finished)
+	if got != first && got != last {
+		t.Fatalf("quota reset = %d, want %d or %d (UTC+8)", got, first, last)
+	}
+}
+
 func TestZhihuQuotaExhaustionIsNotTransient(t *testing.T) {
 	a := testApp(t)
 	up := zhihuMock(t, 30001, 0, "")
@@ -148,7 +166,9 @@ func TestZhihuQuotaExhaustionIsNotTransient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	started := time.Now()
 	w := call(a, http.MethodPost, "/v1/search", a.clientToken, `{"query":"Go","providers":["zhihu"],"max_results":3,"no_cache":true}`)
+	finished := time.Now()
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("expected 502, got %d: %s", w.Code, w.Body)
 	}
@@ -162,9 +182,7 @@ func TestZhihuQuotaExhaustionIsNotTransient(t *testing.T) {
 	if err := a.db.QueryRow(`SELECT cooldown_until,enabled FROM api_keys WHERE id=?`, id).Scan(&cooldown, &enabled); err != nil {
 		t.Fatal(err)
 	}
-	if cooldown < time.Now().Add(time.Hour).Unix() {
-		t.Fatalf("exhausted quota must park the key beyond an hour, got %d", cooldown)
-	}
+	checkQuotaReset(t, started, finished, cooldown, false)
 	if enabled != 1 {
 		t.Fatal("quota exhaustion is account state, not a bad credential: the key stays enabled")
 	}
@@ -230,7 +248,9 @@ func TestDoubaoProviderSearchAndQuotaCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.invalidate()
+	started := time.Now()
 	w = call(a, http.MethodPost, "/v1/search", a.clientToken, `{"query":"Go","providers":["doubao"],"max_results":3,"no_cache":true}`)
+	finished := time.Now()
 	var failed SearchOutput
 	_ = json.Unmarshal(w.Body.Bytes(), &failed)
 	if len(failed.Attempts) == 0 || !strings.Contains(failed.Attempts[0].Error, "free quota exhausted") {
@@ -240,9 +260,7 @@ func TestDoubaoProviderSearchAndQuotaCodes(t *testing.T) {
 	if err := a.db.QueryRow(`SELECT cooldown_until FROM api_keys WHERE id=?`, id).Scan(&cooldown); err != nil {
 		t.Fatal(err)
 	}
-	if cooldown < time.Now().Add(24*time.Hour).Unix() {
-		t.Fatalf("monthly quota exhaustion must park the key for at least a day, got %d", cooldown)
-	}
+	checkQuotaReset(t, started, finished, cooldown, true)
 
 	// 700429 QPS limit: short cooldown.
 	up3 := doubaoMock(t, 700429, "", "")
@@ -344,8 +362,6 @@ func TestProviderKeysNeverReachRequestLog(t *testing.T) {
 	}
 }
 
-
-
 // A failing quota endpoint must not turn a possibly exhausted daily quota into a
 // one-minute retry loop: fall back to a five-minute cooldown.
 func TestZhihuQuotaLookupFailureBacksOffLonger(t *testing.T) {
@@ -394,7 +410,9 @@ func TestDoubaoSubscriptionQuotaCoolsUntilNextMonth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	started := time.Now()
 	w := call(a, http.MethodPost, "/v1/search", a.clientToken, `{"query":"Go","providers":["doubao"],"max_results":3,"no_cache":true}`)
+	finished := time.Now()
 	var out SearchOutput
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	if len(out.Attempts) == 0 || !strings.Contains(out.Attempts[0].Error, "subscription quota exhausted") {
@@ -404,10 +422,7 @@ func TestDoubaoSubscriptionQuotaCoolsUntilNextMonth(t *testing.T) {
 	if err := a.db.QueryRow(`SELECT cooldown_until FROM api_keys WHERE id=?`, id).Scan(&cooldown); err != nil {
 		t.Fatal(err)
 	}
-	want := nextMonthlyReset().Unix()
-	if cooldown != want {
-		t.Fatalf("subscription quota must cool until the next month start %d, got %d", want, cooldown)
-	}
+	checkQuotaReset(t, started, finished, cooldown, true)
 }
 
 // The HTTP-layer 429 path is shared with every other provider and honours
