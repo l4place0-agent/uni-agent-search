@@ -46,6 +46,35 @@ go test -race -count=20 -run '^TestConcurrentSearch' ./internal/app
 python3 scripts/benchmark_search.py --base "$BASE_DIR" --output "$(mktemp -d)"
 ```
 
+## 服务商冒烟测试
+
+[Provider smoke](../.github/workflows/provider-smoke.yml) 单独检查 Bing RSS 和 DuckDuckGo。它不参与合并检查。上游限流或验证页会让当次检查失败，常规 CI 和 E2E 仍使用模拟上游。
+
+工作流进入默认分支后，可选以下方式。
+
+| 操作 | 配置 |
+| --- | --- |
+| 手动运行一次 | 在 Actions → Provider smoke → Run workflow 选默认分支和一个来源，或选 `both`。无需设置仓库变量。 |
+| 每天运行 | 在 Settings → Secrets and variables → Actions → Variables 中添加仓库变量 `UAS_SMOKE_PROVIDERS`，值为 `bing`、`duckduckgo` 或 `both`。计划时间为北京时间 09:17（UTC 01:17）。 |
+| 停止定时访问 | 删除该变量。变量为空时定时作业跳过。其他非空值会让作业在发出搜索请求前失败。 |
+
+每次检查创建临时 SQLite 数据库和临时令牌。测试通过进程内的 `POST /v1/search` 分别指定来源，跳过缓存，只允许向每个选中来源的默认 HTTPS 地址发送一次固定查询 `Go programming language documentation`。每个来源默认超时 12 秒，不跟随重定向，不抓取结果页，不使用服务商密钥。
+
+检查要求每次搜索成功、保留指定来源、返回 1 至 3 条带标题、HTTP(S) 链接和来源排名的结果。选择 `both` 时，无论首个来源是否成功都会检查第二个来源，任一失败会让作业失败。作业摘要列出运行模式、来源、状态、结果数和耗时。HTTP 429 表示限流。若上游返回 2xx 但结果为空，检查是否出现验证页或上游格式变更。通过只说明当次请求和解析成功，不衡量结果相关性。
+
+在仓库根目录复跑离线样本和故障测试。常规 `go test ./...` 不包含联网入口。
+
+```sh
+bash scripts/provider_smoke.sh offline
+go test -race -count=1 -run '^TestProviderSmoke' ./internal/app
+```
+
+以下命令会实际访问两个外部搜索服务。
+
+```sh
+UAS_SMOKE_PROVIDERS=both bash scripts/provider_smoke.sh live
+```
+
 ## 配置 main 必需检查
 
 [规则文件](../.github/rulesets/main.json)只作用于 `refs/heads/main`。启用后，合并前须基于最新目标分支通过以下三个 GitHub Actions 检查。

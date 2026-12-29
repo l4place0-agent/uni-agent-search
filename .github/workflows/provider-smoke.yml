@@ -1,0 +1,44 @@
+name: Provider smoke
+
+on:
+  schedule:
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+    inputs:
+      providers:
+        description: Keyless search providers to contact
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - bing
+          - duckduckgo
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-smoke
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Live keyless search
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && vars.UAS_SMOKE_PROVIDERS != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.25.x'
+      - name: Search once per selected provider
+        env:
+          UAS_SMOKE_PROVIDERS: ${{ github.event_name == 'schedule' && vars.UAS_SMOKE_PROVIDERS || inputs.providers }}
+        run: bash scripts/provider_smoke.sh live

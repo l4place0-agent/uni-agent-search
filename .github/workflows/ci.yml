@@ -32,6 +32,8 @@ jobs:
         run: command -v curl && command -v jq && command -v pwsh
       - name: Run Python checks for coverage and ablation
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Rehearse provider smoke with offline fixtures
+        run: bash scripts/provider_smoke.sh offline
       - name: Go tests with race detection and coverage
         run: |
           go test -count=1 -race -coverprofile="$RUNNER_TEMP/coverage.out" ./...

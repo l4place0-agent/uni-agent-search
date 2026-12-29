@@ -15,6 +15,8 @@ v0.4.0 提供 Bing RSS / DuckDuckGo 免 Key 搜索，Tavily、Brave、Exa、知�
 
 两条工作流只需读取仓库，产物保留 7 天。无需真实服务商密钥。详见[覆盖率与合并检查](docs/ci.md)和[本地复跑与验收范围](e2e/README.md)。
 
+另有独立的 [Provider smoke](.github/workflows/provider-smoke.yml) 可从默认分支手动检查 Bing RSS 和 DuckDuckGo。定时访问默认关闭，常规 CI 只回放离线样本。详见[服务商冒烟测试](docs/ci.md#服务商冒烟测试)。
+
 ## 本地运行
 
 ```sh
