@@ -64,6 +64,19 @@ jobs:
             args=(--base "$RUNNER_TEMP/base.out")
           fi
           python3 scripts/coverage_gate.py "$RUNNER_TEMP/coverage.out" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare offline search benchmarks on the same runner
+        shell: bash
+        run: |
+          python3 scripts/benchmark_search.py --base .coverage-base --output "$RUNNER_TEMP/search-bench" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish benchmark samples
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: search-bench-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/search-bench/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Offline web DOM contracts
         run: node --test internal/app/web_test/web.test.mjs
       - run: go vet ./...

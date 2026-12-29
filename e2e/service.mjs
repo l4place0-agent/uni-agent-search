@@ -12,8 +12,8 @@ const binary = fileURLToPath(new URL("./bin/uas-server", import.meta.url));
 
 // The public fetch endpoint is deliberately left alone. Only the configurable
 // provider endpoints use this local routing and search fixtures.
-function upstream(calls, failures, decision) {
-  return createServer((req, res) => {
+function upstream(calls, failures, decision, holds) {
+  return createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     if (url.pathname === "/v1/systemone" && req.method === "POST" && req.headers.authorization) {
       req.resume();
@@ -31,7 +31,14 @@ function upstream(calls, failures, decision) {
       res.writeHead(400).end();
       return;
     }
-    calls.push({ kind, query: url.searchParams.get("q") });
+    const query = url.searchParams.get("q");
+    const sequence = calls.push({ kind, query });
+    // A hold applies only to the next occurrence of this query.
+    const hold = holds.get(query);
+    if (hold) {
+      holds.delete(query);
+      await hold;
+    }
     if (failures.has(kind)) {
       res.writeHead(503).end();
     } else if (kind === "bing") {
@@ -42,7 +49,7 @@ function upstream(calls, failures, decision) {
     } else {
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ results: [
-        { title: "本地资料", url: "https://docs.example.org/guide#intro", content: "离线检索样本" },
+        { title: "本地资料", url: "https://docs.example.org/guide#intro", content: `离线检索样本 ${sequence} ${query}` },
         { title: "其他资料", url: "https://other.example.org/about", content: "第二条结果" },
       ] }));
     }
@@ -120,7 +127,8 @@ export const test = base.extend({
     const calls = [];
     const failures = new Set();
     const decision = { confidence: 0.9 };
-    const mock = upstream(calls, failures, decision);
+    const holds = new Map();
+    const mock = upstream(calls, failures, decision, holds);
     let server;
     try {
       mock.listen(0, "127.0.0.1");
@@ -144,7 +152,7 @@ export const test = base.extend({
       }
       await configure("searxng");
       await use({
-        calls, failures, decision, configure,
+        calls, failures, decision, configure, holds,
         get server() { return server; },
         async restart() {
           await server.stop();

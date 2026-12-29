@@ -25,6 +25,27 @@ python3 scripts/coverage_gate.py "$out/current.out" --base "$out/base.out"
 
 省略 `--base` 只检查初始下限。退出码 0 表示通过，1 表示覆盖率下降，2 表示参数或输入文件无效。用 `go tool cover -func="$out/current.out"` 定位未覆盖的函数。
 
+## 搜索并发与性能
+
+Linux 和 Windows 测试用本地上游阻塞首次请求，让同一查询填满 16 个执行槽。单个密钥并发上限为 1 时，16 个调用应各自拿到结果且只发起一次上游检索。另行验证等待者取消、首个请求断线、空结果和存储错误。真实服务的 [E2E](../e2e/README.md) 验证不同查询之间的隔离、过载恢复和清缓存时旧请求的处理。
+
+Linux 任务在同一台运行器上分别编译参考版本和候选版本。通过 Go 的 `-overlay` 让参考版本使用同一份基准测试文件。两版交替先后顺序，各执行 4 轮，固定 `GOMAXPROCS=4`。摘要列出耗时、内存分配字节和分配次数的中位数。原始样本在 `search-bench` 产物中保留 7 天。
+
+| 用例 | 计量范围 |
+| --- | --- |
+| Fusion/2x10、Fusion/8x20 | 分别合并 2×10 和 8×20 条结果。一半链接去掉跟踪参数后跨源重合。 |
+| Search/Hit、Search/HitParallel | 预热后串行或并发调用 HTTP 处理器，包含鉴权、序列化和 SQLite 日志。缓存命中不得访问上游。 |
+| Search/Refresh | 每次强制刷新，包含本机 HTTP 往返和密钥调度。每个请求恰好访问一次模拟上游。 |
+
+并行用例的每次操作耗时是吞吐量的倒数。单次 CI 耗时波动只作观察，基准执行失败、调用次数不符或样本缺失会让 CI 失败。所有上游都在本机，不测真实供应商的网络延迟。
+
+在 Linux 上复跑时，将 `BASE_DIR` 设为参考提交的独立检出目录。
+
+```sh
+go test -race -count=20 -run '^TestConcurrentSearch' ./internal/app
+python3 scripts/benchmark_search.py --base "$BASE_DIR" --output "$(mktemp -d)"
+```
+
 ## 配置 main 必需检查
 
 [规则文件](../.github/rulesets/main.json)只作用于 `refs/heads/main`。启用后，合并前须基于最新目标分支通过以下三个 GitHub Actions 检查。

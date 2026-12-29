@@ -84,6 +84,55 @@ test("cache invalidation and a graceful restart preserve settings and logs", asy
   expect(service.calls).toHaveLength(3);
 });
 
+test("16 distinct searches stay isolated, reject overflow and recover", async ({ service }) => {
+  const { api } = service.server;
+  const queries = Array.from({ length: 16 }, (_, i) => "并发-" + i);
+  const release = Promise.withResolvers();
+  for (const q of queries) service.holds.set(q, release.promise);
+  const pending = Promise.allSettled(queries.map(q => search(api, { query: q })));
+  try {
+    await expect.poll(() => service.holds.size, { timeout: 2000 }).toBe(0);
+    await search(api, { query: "overflow" }, 429);
+    expect(service.calls).toHaveLength(16);
+    expect((await api("/readyz", { role: null })).status).toBe("ready");
+  } finally {
+    release.resolve();
+    await pending;
+  }
+  for (const [i, response] of (await pending).entries()) {
+    if (response.status === "rejected") throw response.reason;
+    expect(response.value.query).toBe(queries[i]);
+    expect(response.value.results[0].snippet.endsWith(" " + queries[i])).toBe(true);
+  }
+  expect((await search(api, { query: "overflow" })).cache_hit).toBe(false);
+  expect(service.calls).toHaveLength(17);
+});
+
+test("forced refresh and cache clear bypass an in-flight copy of the same query", async ({ service }) => {
+  const { api } = service.server;
+  const release = Promise.withResolvers();
+  service.holds.set(query, release.promise);
+  const pending = search(api, {});
+  let original, fresh;
+  try {
+    await expect.poll(() => service.calls.length, { timeout: 2000 }).toBe(1);
+    const forced = await search(api, { no_cache: true });
+    expect(forced.cache_hit).toBe(false);
+    expect(forced.results[0].snippet).toBe("离线检索样本 2 " + query);
+    await api("/api/admin/cache/clear", { role: "admin", method: "POST", body: {} });
+    fresh = await search(api, {});
+    expect(fresh.results[0].snippet).toBe("离线检索样本 3 " + query);
+  } finally {
+    release.resolve();
+    original = await pending;
+  }
+  expect(original.results[0].snippet).toBe("离线检索样本 1 " + query);
+  const cached = await search(api, {});
+  expect(cached.cache_hit).toBe(true);
+  expect(cached.results).toEqual(fresh.results);
+  expect(service.calls).toHaveLength(3);
+});
+
 for (const shell of ["sh", "pwsh"]) {
   test(shell + " client → server → SearXNG returns filtered Unicode results", async ({ service }) => {
     const ext = shell === "sh" ? "sh" : "ps1";
