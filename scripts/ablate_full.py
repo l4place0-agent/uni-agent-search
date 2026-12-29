@@ -70,8 +70,8 @@ def modifications(name, read):
         path = "internal/app/key_pool.go"
         return {path: replace(read(path), "if k.lease == nil || k.lease.released {", "if k.lease == nil {")}
     if name == "cache_accepts_old_epoch_write":
-        path = "internal/app/search.go"
-        return {path: replace(read(path), "if epoch == a.cacheEpoch {", "if true {")}
+        path = "internal/app/search_cache.go"
+        return {path: replace(read(path), "if key.epoch == a.cacheEpoch {", "if true {")}
     if name == "invalidation_does_not_advance_epoch":
         return {path: replace(read(path), "a.cacheEpoch++", "a.cacheEpoch += 0")}
     path = "cmd/server/main.go"
@@ -106,7 +106,7 @@ def modifications(name, read):
     if name == "web_allows_unsafe_links":
         return {path: replace(read(path), '["http:", "https:"].includes(u.protocol)', 'Boolean(u.protocol)')}
     if name == "web_hides_citation_warning":
-        return {path: replace(read(path), 'if (h.basis === "model_citation")', 'if (false && h.basis === "model_citation")')}
+        return {path: replace(read(path), 'if (hit.basis === "model_citation")', 'if (false && hit.basis === "model_citation")')}
     if name == "inline_key_pool_negative_control":
         pool = read("internal/app/key_pool.go")
         body = pool[pool.index("\n)\n") + 3:]

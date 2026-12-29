@@ -1,5 +1,6 @@
 """Fast unit tests for attribution; never launches mutations or external tools."""
 import copy
+from pathlib import Path
 import unittest
 
 import ablate
@@ -65,6 +66,20 @@ class AttributionTests(unittest.TestCase):
     def test_ambiguous_patch_anchor_is_rejected(self):
         with self.assertRaises(ValueError):
             ablate.replace_once("anchor anchor", "anchor", "mutant")
+
+    def test_search_targets_still_match_the_current_sources(self):
+        root = Path(__file__).resolve().parents[1]
+
+        def read(path):
+            return (root / path).read_text(encoding="utf-8")
+
+        for name in ("cache_accepts_old_epoch_write", "without_provider_key_rotation",
+                     "web_hides_citation_warning", "lease_can_release_twice"):
+            with self.subTest(name=name):
+                patches = ablate_full.modifications(name, read)
+                self.assertEqual(len(patches), 1)
+                for path, change in patches.items():
+                    self.assertNotEqual(change, read(path))
 
 
 if __name__ == "__main__":

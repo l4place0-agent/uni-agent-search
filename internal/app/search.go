@@ -395,8 +395,8 @@ func parseDDG(b []byte) []Hit {
 	walk(root)
 	return hits
 }
-func (a *App) providerSearch(ctx context.Context, p Provider, query string, count int) ([]Hit, []Attempt, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
+func (a *App) providerSearch(parent context.Context, p Provider, query string, count int) ([]Hit, []Attempt, error) {
+	ctx, cancel := context.WithTimeout(parent, time.Duration(p.Timeout)*time.Second)
 	defer cancel()
 	attempts := []Attempt{}
 	excluded := map[int64]bool{}
@@ -427,6 +427,15 @@ func (a *App) providerSearch(ctx context.Context, p Provider, query string, coun
 		hits, err := a.requestProvider(ctx, p, k.secret, query, count)
 		attempt := Attempt{Provider: p.ID, KeyID: k.ID, OK: err == nil, Elapsed: time.Since(start).Milliseconds(), Count: len(hits), Degraded: notes}
 		outcome := classifyProviderOutcome(err, time.Now())
+		// A disconnected caller is not evidence of a bad upstream. Keep
+		// real HTTP outcomes and provider-specific timeouts authoritative.
+		if outcome.status == 0 && parent.Err() != nil {
+			if !isKeyless {
+				a.cancelLease(k)
+			}
+			attempt.Error = "request cancelled"
+			return nil, append(attempts, attempt), nil
+		}
 		attempt.Error = outcome.reason
 		if err != nil {
 			a.metrics.UpstreamFailures.Add(1)
@@ -661,26 +670,27 @@ func (a *App) search(ctx context.Context, in SearchInput) (SearchOutput, error) 
 		In        SearchInput
 		Providers []string
 	}{cacheInput, providerIDs(selected)})
-	cacheKey := string(cacheKeyBytes)
-	if !in.NoCache {
-		a.cacheMu.Lock()
-		entry, ok := a.cache[cacheKey]
-		ok = ok && epoch == a.cacheEpoch
-		a.cacheMu.Unlock()
-		if ok && time.Now().Before(entry.expires) {
-			out := entry.value
-			out.CacheHit = true
-			out.Routing = routing
-			out.Elapsed = time.Since(start).Milliseconds()
-			if o, ok := ctx.Value(observationKey{}).(*observation); ok {
-				o.cacheHit = true
-			}
-			a.operationRecord(ctx, "search", in.Query, true, int(out.Elapsed), len(out.Results), searchDetails(out.Attempts, routing))
-			return out, nil
-		}
+	key := searchKey{epoch: epoch, identity: string(cacheKeyBytes)}
+	out, err := a.cachedSearch(ctx, key, in.NoCache, func() (SearchOutput, error) {
+		return a.retrieve(ctx, in, selected)
+	})
+	if err != nil {
+		return SearchOutput{}, err
 	}
+	// Each caller owns its route, clock and observation, even when several
+	// requests used the same retrieval.
+	out.Routing = routing
+	out.Elapsed = time.Since(start).Milliseconds()
+	if o, ok := ctx.Value(observationKey{}).(*observation); ok {
+		o.cacheHit = out.CacheHit
+	}
+	a.operationRecord(ctx, "search", in.Query, len(out.Results) > 0, int(out.Elapsed), len(out.Results), searchDetails(out.Attempts, routing))
+	return out, nil
+}
+
+func (a *App) retrieve(ctx context.Context, in SearchInput, selected []Provider) (SearchOutput, error) {
 	rows := map[string][]Hit{}
-	out := SearchOutput{Query: in.Query, Attempts: []Attempt{}, Warnings: []string{}, ScoreVersion: "grouped-rank-v1", Routing: routing}
+	out := SearchOutput{Query: in.Query, Attempts: []Attempt{}, Warnings: []string{}, ScoreVersion: "grouped-rank-v1"}
 	var mu sync.Mutex
 	var storageErr error
 	var wg sync.WaitGroup
@@ -711,22 +721,6 @@ func (a *App) search(ctx context.Context, in SearchInput) (SearchOutput, error) 
 	sort.SliceStable(out.Attempts, func(i, j int) bool { return out.Attempts[i].Provider < out.Attempts[j].Provider })
 	sort.Strings(out.Warnings)
 	out.Results = fuse(rows, in)
-	out.Elapsed = time.Since(start).Milliseconds()
-	if len(out.Results) > 0 {
-		ttl := 5 * time.Minute
-		if len(out.Warnings) > 0 {
-			ttl = 30 * time.Second
-		}
-		a.cacheMu.Lock()
-		if epoch == a.cacheEpoch {
-			if len(a.cache) >= 200 {
-				a.cache = map[string]cacheEntry{}
-			}
-			a.cache[cacheKey] = cacheEntry{out, time.Now().Add(ttl)}
-		}
-		a.cacheMu.Unlock()
-	}
-	a.operationRecord(ctx, "search", in.Query, len(out.Results) > 0, int(out.Elapsed), len(out.Results), searchDetails(out.Attempts, out.Routing))
 	return out, nil
 }
 

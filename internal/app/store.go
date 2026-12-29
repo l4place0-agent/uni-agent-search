@@ -59,6 +59,7 @@ type App struct {
 	cacheMu     sync.Mutex
 	cacheEpoch  uint64
 	cache       map[string]cacheEntry
+	pending     map[searchKey]*searchCall
 	routeCache  map[string]routeCacheEntry
 	searchSlots chan struct{}
 	client      *httpClient

@@ -140,6 +140,8 @@ func (a *App) Handler() http.Handler {
 		if e != nil {
 			if errors.Is(e, errStorage) {
 				fail(w, 503, errStorage.Error())
+			} else if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
+				fail(w, http.StatusGatewayTimeout, "search cancelled or timed out")
 			} else {
 				fail(w, 400, e.Error())
 			}

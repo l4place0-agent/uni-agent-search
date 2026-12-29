@@ -69,16 +69,31 @@ func (a *App) reserveKey(k Key) (Key, error) {
 	k.lease = &keyLease{}
 	return k, nil
 }
-func (a *App) release(k Key, status int, cooldown int64, reason string) error {
-	a.poolMu.Lock()
-	defer a.poolMu.Unlock()
+
+// The caller holds poolMu through any associated storage update.
+func (a *keyPool) releaseSlot(k Key) bool {
 	if k.lease == nil || k.lease.released {
-		return nil
+		return false
 	}
 	k.lease.released = true
 	a.flight[k.ID]--
 	if a.flight[k.ID] == 0 {
 		delete(a.flight, k.ID)
+	}
+	return true
+}
+
+func (a *keyPool) cancelLease(k Key) {
+	a.poolMu.Lock()
+	defer a.poolMu.Unlock()
+	a.releaseSlot(k)
+}
+
+func (a *App) release(k Key, status int, cooldown int64, reason string) error {
+	a.poolMu.Lock()
+	defer a.poolMu.Unlock()
+	if !a.releaseSlot(k) {
+		return nil
 	}
 	err := a.applyKeyOutcome(k, status, cooldown, reason)
 	if err != nil {

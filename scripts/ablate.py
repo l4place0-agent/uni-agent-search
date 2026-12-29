@@ -67,7 +67,8 @@ def modifications(name, read):
     if name == "without_provider_key_rotation":
         path = "internal/app/provider_outcome.go"
         source = read(path)
-        if source.count("out.retry = true") != 2:
+        # Two business-code paths and two HTTP status paths.
+        if source.count("out.retry = true") != 4:
             raise ValueError("retry policy anchors changed")
         return {path: source.replace("out.retry = true", "out.retry = false")}
     if name == "duplicate_equivalent_policy_negative_control":
